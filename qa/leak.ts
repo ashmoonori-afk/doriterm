@@ -160,6 +160,13 @@ try {
   await until("a paired with b", 60_000, () => !/no paired devices/i.test(devices())).catch((e: unknown) => {
     throw new Error(String(e) + " | connect said: " + first.replace(/pair#\S+/g, "pair#x").slice(-400));
   });
+  // b knows a before a has written b down: a's own file decides, and the process ends by its input's end.
+  await until("a wrote b down", 30_000, () =>
+    readdirSync(mark).some((name) => name.endsWith(".json") && readFileSync(join(mark, name), "utf8").includes(id)),
+  );
+  await Bun.sleep(2_000);
+  one.stdin.end();
+  await Bun.sleep(2_000);
   one.kill();
   pair.kill();
   say("paired; b is", id === "" ? "?" : "known");
