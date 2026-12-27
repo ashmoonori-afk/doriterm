@@ -16,6 +16,7 @@ on:
       - .github/workflows/perf-windows.yml
       - apps/desktop/scripts/perf/**
       - apps/host/scripts/pty-probe.ts
+      - apps/host/scripts/pty-writer.ts
   workflow_dispatch:
     inputs:
       ref_a:
@@ -107,7 +108,7 @@ jobs:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
           # setup-bun's cache restore on windows-11-arm comes back without bun.exe (ci.yml's windows-private-state)
           no-cache: ${{ matrix.arch == 'arm64' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -146,6 +147,11 @@ jobs:
           cat "$OUT/runner.json"
       - name: PTY alone
         run: bun apps/host/scripts/pty-probe.ts --hc "$HC_BIN" --rounds "$ROUNDS" --out "$OUT/pty-probe.json"
+      - name: Matched PTY writers on every platform
+        run: |
+          for size in 79 65536; do
+            bun apps/host/scripts/pty-probe.ts --hc "$HC_BIN" --rounds "$ROUNDS" --write-bytes "$size" --out "$OUT/pty-write-$size.json"
+          done
       - name: The app at each scale
         working-directory: apps/desktop
         run: |
@@ -186,7 +192,7 @@ jobs:
           name: perf-${{ matrix.name }}
           path: perf-out/
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 1
 
   report:
     name: Report
@@ -197,7 +203,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: perf-*
@@ -211,4 +217,4 @@ jobs:
         with:
           name: windows-baseline
           path: windows-baseline.*
-          retention-days: 90
+          retention-days: 3
