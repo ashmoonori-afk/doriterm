@@ -184,21 +184,37 @@ try {
       const shake = Array.from({ length: 6 }, () => narrower).flat();
       await inTurn(shake, (part) => move(`${Math.round(W - (W * 0.32 * part) / 8)} ${H}`));
       await step("1-shaken");
-      const jumps = Array.from({ length: 10 }, (_, index) => index);
-      await inTurn(jumps, async (index) => {
-        await move(index % 2 === 0 ? `${Math.round(W * 0.61)} ${Math.round(H * 0.63)}` : `${W} ${H}`);
-        await Bun.sleep(120);
+      const small = `${Math.round(W * 0.61)} ${Math.round(H * 0.63)}`;
+      const ways = [
+        { name: "jump-120", to: small, gap: 120 },
+        { name: "jump-250", to: small, gap: 250 },
+        { name: "jump-500", to: small, gap: 500 },
+        { name: "maximise-restore", to: "max", gap: 250 },
+      ];
+      await inTurn(ways, async ({ name, to, gap }) => {
+        const sizes: string[] = [];
+        await inTurn([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], async (index) => {
+          await move(index % 2 === 0 ? to : `${W} ${H}`);
+          await Bun.sleep(gap);
+          const { cols, rows } = get(address);
+          sizes.push(`${cols}x${rows}`);
+        });
+        console.log("sizes", id, name, sizes.join(" "));
+        await page.waitForTimeout(2_500);
+        await step(`1-${name}`);
       });
-      await step("1-jumped");
       await move(`${Math.round(W * 0.68)} ${H}`);
+      await page.waitForTimeout(2_500);
       await step("2-narrow");
       await move(`${W} ${Math.round(H * 0.62)}`);
+      await page.waitForTimeout(2_500);
       await step("3-short");
       await move(`${W} ${H}`);
       await page.getByRole("button", { name: "Split down" }).first().click();
       await page.waitForTimeout(1_500);
       await step("4-split-down");
       await move("max");
+      await page.waitForTimeout(2_500);
       await step("5-maximised");
     } catch (error) {
       failed += 1;

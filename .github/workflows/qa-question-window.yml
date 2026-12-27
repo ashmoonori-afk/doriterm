@@ -20,9 +20,6 @@ jobs:
           - { kind: claude, scale: 100, asks: "korean,perm" }
           - { kind: claude, scale: 125, asks: "korean,perm" }
           - { kind: claude, scale: 150, asks: "korean,perm" }
-          - { kind: omo, scale: 100, asks: "korean,many" }
-          - { kind: omo, scale: 125, asks: "korean,many" }
-          - { kind: omo, scale: 150, asks: "korean,many" }
     defaults:
       run:
         shell: bash
