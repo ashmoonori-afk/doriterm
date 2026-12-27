@@ -43,5 +43,4 @@ jobs:
           AFTER: ${{ inputs.after || '2' }}
           STILL_S: ${{ inputs.minutes && '300' || '110' }}
           GOES_S: ${{ inputs.minutes && '60' || '50' }}
-          LEAK_DIR: 'D:\a\_temp'
         run: bun qa/leak.ts 2>&1 | sed 's/pair#[^ ]*/pair#x/g'; exit ${PIPESTATUS[0]}
