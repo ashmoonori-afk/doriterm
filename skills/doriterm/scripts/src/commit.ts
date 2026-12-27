@@ -4,6 +4,7 @@ import { DoritermError, hasCode } from "./errors.ts";
 import type { Journal, Written } from "./journal.ts";
 import type { Raw } from "./json.ts";
 import { syncLabels } from "./labels.ts";
+import { needText } from "./op-text.ts";
 import { apply, terminalsTouched, type Op } from "./ops.ts";
 import { stepsOf } from "./replay.ts";
 import type { Rpc } from "./rpc.ts";
@@ -47,8 +48,8 @@ export const spaceNamed = (snap: Pick<Snapshot, "spaces">, name: string): SpaceV
   if (hits.length > 1) {
     throw new DoritermError(
       "ambiguous",
-      `${hits.length} spaces are named '${name}'; rename one first`,
-      "rename one of them in Doriterm so each space name is unique",
+      `${hits.length} spaces are named '${name}'`,
+      `pass the id of the one you mean (dt.workspace.spaces()): ${hits.map(({ id }) => id).join(", ")}`,
     );
   }
   return hits[0];
@@ -81,6 +82,7 @@ type Applied = {
 
 const applyStep = (from: Applied, step: readonly Op[]): Applied =>
   step.reduce((state, op) => {
+    needText(op);
     const done = apply(state.value, op);
     return { ...state, value: done.value, ops: [...state.ops, done.op] };
   }, from);

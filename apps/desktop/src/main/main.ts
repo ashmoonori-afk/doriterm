@@ -20,7 +20,7 @@ import {
 } from "electron";
 // The state folder alone, not the package root, whose server modules need Bun (main-bundle-node.test.ts).
 import { defaultStateDir } from "@doriface/host/state-dir";
-import { installHc } from "@doriface/host/hc-install";
+import { type HcInstalled, installHc } from "@doriface/host/hc-install";
 import electronUpdater from "electron-updater";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -35,6 +35,8 @@ import { launchBackground, secureWebPreferences, windowOptions } from "../config
 import { Channel, parsePlatform } from "../shared/bridge.ts";
 import { AppImageKeeper } from "./appimage-keeper.ts";
 import { lastWindowClosed, saveRunInBackground, savedRunInBackground } from "./background.ts";
+import { askOnceForPassword } from "./deb-password.ts";
+import { holdQuitUntilStarted } from "./windows-installer.ts";
 import { openDeepLink, routeDeepLinksTo, takePairingLink } from "./deep-link.ts";
 import { DictationHost } from "./dictation.ts";
 import { DirectForwarder } from "./direct-forward.ts";
@@ -62,7 +64,14 @@ import { MacAppKeeper, updateWaits } from "./mac-app-keeper.ts";
 import { bundleOf, bundleValue, originalOf } from "./mac-bundles.ts";
 import { dismissInstaller } from "./mac-installer-job.ts";
 import { StartedVersions } from "./mac-started-versions.ts";
-import { appRuns, installerRuns, openOriginal, openWithMacOS, untilShown } from "./mac-previous-app.ts";
+import {
+  appRuns,
+  installerRuns,
+  openOriginal,
+  openWithMacOS,
+  type PreviousAppOptions,
+  untilShown,
+} from "./mac-previous-app.ts";
 import { showSign } from "./previous-app-sign.ts";
 import { createHostOwner } from "./host-owner.ts";
 import { menuTemplate } from "./menu.ts";
@@ -94,13 +103,15 @@ import { realTimer, UPDATE_ORIGIN, UPDATE_ORIGINS, UpdateWatch } from "./updater
 import {
   AutoInstall,
   clearAttempt,
+  installAlone,
   type InstallAttempt,
+  quitAttempt,
   readAttempt,
+  refusedAttempt,
   restartToUpdate,
   saveAutoInstall,
   savedAutoInstall,
   settleAttempt,
-  untaken,
   writeAttempt,
 } from "./auto-install.ts";
 import { verifyDownloadedUpdate } from "./update-verify.ts";
@@ -121,7 +132,17 @@ const STAY = "--previous-version-stays";
 /** The app this one was kept from through an update (#5076): it gives way to that one. */
 const macOriginal = macApp === undefined || process.argv.includes(STAY) ? undefined : originalOf(macApp);
 const pinnedStorage = storageDirToPin(app.getPath("appData"), app.commandLine.hasSwitch("user-data-dir"));
-const startedVersions = new StartedVersions(join(pinnedStorage ?? app.getPath("userData"), "started-versions.json"));
+/** Where the app keeps what it saves, also while a kept version of it runs on a folder of its own. */
+const savedDir = pinnedStorage ?? app.getPath("userData");
+const startedVersions = new StartedVersions(join(savedDir, "started-versions.json"));
+/** The version a person went back from, because it did not start (#5125). */
+const skippedFile = join(savedDir, "update-skipped.json");
+const skippedVersion = (): string | undefined => {
+  const version: unknown = Reflect.get(Object(readSaved(skippedFile)), "version");
+  return typeof version === "string" ? version : undefined;
+};
+/** The install that was begun, for the launch after it (auto-install.ts). */
+const attemptFile = join(savedDir, "auto-install-attempt.json");
 // The app it gives way to may be running on the real one.
 if (macOriginal !== undefined) app.setPath("userData", mkdtempSync(join(tmpdir(), "doriterm-previous-")));
 else if (pinnedStorage !== undefined) app.setPath("userData", pinnedStorage);
@@ -358,7 +379,7 @@ function ready(): void {
   });
   app.on("will-quit", () => void crashes.stop());
   const hc = () => findHc(context, usualHcDirs(context), savedHc(savedFile("hc.json")));
-  const remoteForward = new RemoteForwardClient(hcSocketPath(context.env));
+  const remoteForward = new RemoteForwardClient(() => hcSocketPath(context.env));
   app.on("will-quit", () => remoteForward.close());
   const localHost = new LocalHost({
     command: hostCommand(context),
@@ -394,7 +415,6 @@ function ready(): void {
   // build turns it off, so a smoke never replaces the file it tests (#3997).
   const feedOrigin = updateOrigin();
   const autoInstallFile = savedFile("auto-install.json");
-  const attemptFile = savedFile("auto-install-attempt.json");
   const notices = pendingNotices(() => liveWindow()?.webContents.send(Channel.updateNotice));
   const { notify } = notices;
   let attempt: InstallAttempt | undefined;
@@ -404,23 +424,14 @@ function ready(): void {
     clearAttempt(attemptFile);
     return true;
   };
+  const kept = { current: () => attempt, keep: keepAttempt };
+  /** Nobody can be told anything anymore: what comes of the update now is kept for the next launch. */
+  let quits = false;
   const autoInstall = new AutoInstall({
     enabled: () => savedAutoInstall(autoInstallFile),
     idleMs: () => powerMonitor.getSystemIdleTime() * 1000,
     failedBefore: (version) => attempt?.failed === true && attempt.to === version,
-    install: (version) => {
-      const next: InstallAttempt = { from: app.getVersion(), to: version, failed: false };
-      // An attempt that cannot be recorded is not made: a launch after it failed would not know, and would try again.
-      if (!writeAttempt(attemptFile, next)) return false;
-      attempt = next;
-      if (updates?.install(true) === true) return true;
-      // A refused attempt is kept as failed (onRefused); one that never reached the installer did not happen.
-      if (!attempt.failed) {
-        clearAttempt(attemptFile);
-        attempt = undefined;
-      }
-      return false;
-    },
+    install: (version) => installAlone(kept, app.getVersion(), version, () => updates?.install(true) === true),
     notice: notify,
     timer: realTimer,
   });
@@ -448,6 +459,7 @@ function ready(): void {
       ? new UpdateWatch(electronUpdater.autoUpdater, {
           currentVersion: app.getVersion(),
           channel: savedUpdateChannel(),
+          skipped: skippedVersion(),
           origin: feedOrigin,
           verify: (update) => verifyDownloadedUpdate({ origin: feedOrigin, update, fetcher: (url) => net.fetch(url) }),
           keeper: appImageKeeper ?? macKeeper,
@@ -461,9 +473,11 @@ function ready(): void {
           },
           onStatus: (status) => liveWindow()?.webContents.send(Channel.updateStatus, status),
           onRefused: ({ version, message }) => {
-            // An automatic install that was refused is not tried by itself again; the person can still ask for it. The
-            // notice below tells of either, so the next launch need not.
-            if (attempt?.to === version) keepAttempt(untaken(attempt));
+            // An install that was refused is not tried by itself again; the person can still ask for it. The notice below
+            // tells of it, so the next launch need not.
+            if (quits) keepAttempt(quitAttempt(attempt, app.getVersion(), version, message));
+            else if (attempt?.to === version) keepAttempt(refusedAttempt(attempt));
+            autoInstall.refused(version);
             notify({ kind: "refused", version, message });
           },
           report: (attributes) => {
@@ -472,10 +486,24 @@ function ready(): void {
           log: (line) => console.log(line),
         })
       : undefined;
+  if (updates !== undefined && platform === "linux") askOnceForPassword(electronUpdater.autoUpdater);
   if (updates !== undefined && platform === "darwin")
     squirrel.on("error", (error) => updates.stageFailed(error.message));
   app.on("will-quit", () => macKeeper?.leaving());
-  if (updates !== undefined && platform !== "darwin") app.on("quit", (_event, exitCode) => updates.quitting(exitCode));
+  if (updates !== undefined && platform !== "darwin")
+    app.on("quit", (_event, exitCode) => {
+      quits = true;
+      updates.quitting(exitCode);
+    });
+  if (updates !== undefined && platform === "win32")
+    holdQuitUntilStarted(electronUpdater.autoUpdater, {
+      openPath: (file) => shell.openPath(file),
+      asking: () => {
+        const staged = updates.ready;
+        if (quits && staged !== null) keepAttempt(quitAttempt(attempt, app.getVersion(), staged.version));
+      },
+      failed: (message) => updates.notStarted(message),
+    });
   if (updates !== undefined) {
     const settled = settleAttempt(readAttempt(attemptFile), app.getVersion());
     keepAttempt(settled.keep);
@@ -567,7 +595,14 @@ function ready(): void {
   });
   registerLocalFilesIpc({ origin, hc, env: hostChildEnv(context) });
   registerOpenPathIpc({ origin, takeGesture: (contentsId) => gestures.take(contentsId) });
-  const hostOwner = createHostOwner(localHost);
+  // Kept as the chosen hc, so the next start runs the one just installed even where another hc comes first on PATH.
+  const installCore = async (onPhase: (phase: string) => void): Promise<HcInstalled> => {
+    const shipped = app.isPackaged ? shippedCore(platform, process.arch, process.resourcesPath) : undefined;
+    const installed = await installHc({ home: context.home, env: process.env, onPhase, shipped });
+    saveHc(savedFile("hc.json"), installed.path);
+    return installed;
+  };
+  const hostOwner = createHostOwner(localHost, () => installCore((phase) => console.log(`herdr-core: ${phase}`)));
   registerMeshJoinIpc({
     origin,
     takeGesture: (contentsId) => gestures.take(contentsId),
@@ -615,16 +650,9 @@ function ready(): void {
     installUpdate: () => {
       const staged = updates?.ready ?? null;
       if (updates === undefined || staged === null) return false;
-      const kept = { current: () => attempt, keep: keepAttempt };
       return restartToUpdate(kept, app.getVersion(), staged.version, () => updates.install());
     },
-    // Kept as the chosen hc, so a Retry starts the one just installed even where another hc comes first on PATH.
-    installHc: async (onPhase) => {
-      const shipped = app.isPackaged ? shippedCore(platform, process.arch, process.resourcesPath) : undefined;
-      const installed = await installHc({ home: context.home, env: process.env, onPhase, shipped });
-      saveHc(savedFile("hc.json"), installed.path);
-      return installed;
-    },
+    installHc: installCore,
     noticesSupported: () => noticesSupported(platform, Notification),
     noticePermission: () =>
       readNoticeAuthorization(systemPreferences, noticeAuthorization, () => noticeRequest.pending),
@@ -676,7 +704,7 @@ async function giveWay(copy: string, original: string): Promise<void> {
   // Its page is there already.
   const runs = await appRuns(original);
   const bundleId = bundleValue(copy, "CFBundleIdentifier") ?? "";
-  const opened = await openOriginal({
+  const giving: PreviousAppOptions = {
     copy,
     original,
     log: (line) => console.log(line),
@@ -685,10 +713,42 @@ async function giveWay(copy: string, original: string): Promise<void> {
     installing: () => installerRuns(bundleId),
     dismissInstaller: () =>
       dismissInstaller({ bundleId, caches: join(homedir(), "Library", "Caches"), log: (line) => console.log(line) }),
+    running: () => appRuns(original),
+    goBack: async (version) => {
+      const mine = app.getVersion();
+      const { response } = await dialog.showMessageBox({
+        type: "warning",
+        message: `Doriterm ${version} did not start`,
+        detail: `Go back to Doriterm ${mine}? Doriterm ${version} goes to the Trash and is not installed again. Later versions are offered as usual.`,
+        buttons: [`Go Back to ${mine}`, `Try ${version} Again`],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      // The version that is put back must not install this one again as it quits.
+      if (response !== 0 || !writeSaved(skippedFile, { version })) return false;
+      // Nor say that it was not installed, and offer it once more.
+      clearAttempt(attemptFile);
+      return true;
+    },
+    stays: async (why) => {
+      await dialog.showMessageBox({
+        type: "warning",
+        message: "Doriterm could not be put back",
+        detail: `The version that did not start could not be moved to the Trash (${why}). Doriterm ${app.getVersion()} opens from where it is. To put it back, move the other Doriterm to the Trash yourself and open this one again.`,
+      });
+    },
     trash: (path) => shell.trashItem(path),
-  });
-  // The sign stays until then. This version's own folder goes in that moment; it has nothing more to load from it.
-  if (opened && !runs) await untilShown({ versions: startedVersions, running: () => appRuns(original) });
+  };
+  // The sign stays until the app has shown its page. This version's own folder goes in that moment; it has nothing more to
+  // load from it. One that ends before that, and has never shown a page here, does not start: the person is asked at once.
+  const openAndWait = async (): Promise<boolean> => {
+    if (!(await openOriginal(giving))) return false;
+    if (runs) return true;
+    const end = await untilShown({ versions: startedVersions, running: giving.running });
+    const failed = startedVersions.doesNotStart(bundleValue(original, "CFBundleShortVersionString") ?? "");
+    return end === "ended" && failed ? openAndWait() : true;
+  };
+  const opened = await openAndWait();
   rmSync(app.getPath("userData"), { recursive: true, force: true });
   if (!opened) app.relaunch({ args: [STAY] });
   app.exit(0);
