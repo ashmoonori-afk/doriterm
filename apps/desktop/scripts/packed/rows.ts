@@ -116,7 +116,11 @@ function buildOf(name: string, app: string, proxy: number): Build {
     NODE_TLS_REJECT_UNAUTHORIZED: "0",
     [UPDATES_ENV]: "off",
   };
-  if (WIN) Object.assign(env, { USERPROFILE: home });
+  if (process.platform === "linux") {
+    const runtime = join(dir, "r");
+    mkdirSync(runtime, { mode: 0o700 });
+    Object.assign(env, { XDG_RUNTIME_DIR: runtime, XDG_STATE_HOME: join(home, ".local", "state") });
+  }
   if (MAC)
     for (const args of [
       ["create-keychain", "-p", "", "login.keychain-db"],
@@ -194,6 +198,7 @@ async function prompt(page: Page): Promise<string> {
 /** The first start of a build: this computer's own host, one terminal, and the mesh it takes the app into. */
 async function firstRun(build: Build): Promise<Running> {
   execFileSync(hc, ["server", "start"], { env: build.core.env, stdio: "ignore", timeout: 60_000 });
+  say("STARTING", build.name);
   const running = await open(build);
   const { page } = running;
   const use = page.getByRole("button", { name: "Use this computer", includeHidden: true });
