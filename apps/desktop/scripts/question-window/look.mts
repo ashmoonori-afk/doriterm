@@ -103,7 +103,8 @@ async function look(page: Page, address: string, ask: string, id: string): Promi
   await within(8_000, async () => {
     page1 = await seen();
     const [theirs, ours] = [core(), (page1?.rows ?? []).map(squeeze).filter((line) => line !== "")];
-    left = ours.filter((line) => !theirs.includes(line));
+    const all = new Set(hc("read", address).split("\n").map(squeeze));
+    left = ours.filter((line) => !all.has(line));
     missing = theirs.filter((line) => !ours.includes(line));
     return page1 !== undefined && left.length === 0 && missing.length === 0;
   });
@@ -172,13 +173,23 @@ try {
       address = String(JSON.parse(hc(...started, process.execPath, agent, kind, ask)).address);
       await until("the agent's question", 90_000, () => get(address).status?.state === "blocked");
       await page.goto(`app://doriface/?t=${encodeURIComponent(`local:${address}`)}`);
-      await page.locator(`[data-terminal="${address}"]`).first().waitFor({ timeout: 40_000 });
+      const mine = page.locator(`[data-terminal="${address}"]`).first();
+      const tab = page.getByText(/^(Claude Code|Running ask_.*)$/).first();
+      await mine.or(tab).first().waitFor({ timeout: 40_000 });
+      if (!(await mine.isVisible())) await tab.click();
+      await mine.waitFor({ timeout: 20_000 });
       await page.waitForTimeout(2_500);
       await step("0-open");
       const narrower = [1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1, 0];
       const shake = Array.from({ length: 6 }, () => narrower).flat();
       await inTurn(shake, (part) => move(`${Math.round(W - (W * 0.32 * part) / 8)} ${H}`));
       await step("1-shaken");
+      const jumps = Array.from({ length: 10 }, (_, index) => index);
+      await inTurn(jumps, async (index) => {
+        await move(index % 2 === 0 ? `${Math.round(W * 0.61)} ${Math.round(H * 0.63)}` : `${W} ${H}`);
+        await Bun.sleep(120);
+      });
+      await step("1-jumped");
       await move(`${Math.round(W * 0.68)} ${H}`);
       await step("2-narrow");
       await move(`${W} ${Math.round(H * 0.62)}`);
