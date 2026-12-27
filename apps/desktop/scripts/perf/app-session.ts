@@ -169,14 +169,14 @@ export async function seed(label: Label, scale: number, forceScale: boolean): Pr
     await page.addLocatorHandler(consent, (choice) => choice.getByRole("button", { name: "Decline all" }).click(), {
       times: 1,
     });
-    await page.waitForSelector("#root > *", { timeout: 60_000 });
-    const use = page.getByRole("button", { name: "Use this computer" });
-    // The first render can still be a loading screen. Wait until either the
-    // start screen or the restored workspace can accept the first action.
+    // Which screen this is shows only after "Starting Doriterm", and the question may cover it: it hides the page from
+    // getByRole, not its buttons. The workspace's own buttons are there before it can take a press, so wait until it is
+    // ready.
+    const use = page.getByRole("button", { name: "Use this computer", includeHidden: true });
     const ready = page.locator(":root[data-ready]");
-    await use.or(ready).first().waitFor({ state: "visible", timeout: 60_000 });
+    await use.or(ready).first().waitFor({ timeout: 60_000 });
     if (await use.isVisible()) await use.click();
-    await ready.waitFor({ state: "visible", timeout: 60_000 });
+    await ready.waitFor({ timeout: 60_000 });
     await pressNewTab(page);
     const terminal = page.locator("[data-focused='true'] [data-terminal]");
     await terminal.getByRole("textbox").focus({ timeout: 60_000 });
