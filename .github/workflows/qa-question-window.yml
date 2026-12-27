@@ -1,0 +1,91 @@
+name: QA question window in the packaged app, Windows
+
+# Temporary, never merged: what an agent's question looks like in the published v0.1.157 on Windows, with made-up content and
+# a pretend model on the same machine. The pictures leave the machine encrypted.
+on:
+  push:
+    branches: [qa/question-window]
+permissions:
+  contents: read
+jobs:
+  look:
+    name: ${{ matrix.kind }} at ${{ matrix.scale }} %
+    runs-on: windows-2025
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { kind: claude, scale: 100, asks: "korean,perm" }
+          - { kind: claude, scale: 125, asks: "korean,perm" }
+          - { kind: claude, scale: 150, asks: "korean,perm" }
+          - { kind: omo, scale: 100, asks: "korean,many" }
+          - { kind: omo, scale: 125, asks: "korean,many" }
+          - { kind: omo, scale: 150, asks: "korean,many" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - name: The published app and herdr-core 0.1.22, by their sums
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"; tar="$SYSTEMROOT/System32/tar.exe"
+          curl -fsSL https://get.doriterm.com/core/0.1.22/herdr-core-windows-x86_64.zip -o hc.zip
+          echo "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9  hc.zip" | sha256sum --check --strict
+          mkdir hc; "$tar" -xf hc.zip -C hc; echo "HC_BIN=$(cygpath -w "$PWD/hc/herdr-core.exe")" >> "$GITHUB_ENV"
+          url=https://github.com/sisyphuslabs/doriterm/releases/download/v0.1.157; file=Doriterm-0.1.157-x64-setup.exe
+          curl --retry 5 -fsSLO "$url/$file"; curl --retry 5 -fsSLO "$url/SHA256SUMS.txt"
+          want=$(awk -v f="$file" '{ sub(/^\*/, "", $2) } $2 == f { print $1 }' SHA256SUMS.txt); have=$(sha256sum "$file" | cut -d' ' -f1); [ -n "$want" ] && [ "$want" = "$have" ]
+          7z x -y -oapp "$file" > /dev/null; inner=$(find app -name 'app-64.7z' | head -1); if [ -n "$inner" ]; then 7z x -y -oinner "$inner" > /dev/null; fi
+          app=$(find . -name Doriterm.exe | head -1); test -n "$app"; echo "APP=$(cygpath -w "$PWD/$app")" >> "$GITHUB_ENV"
+      - name: The agent
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          if [ "${{ matrix.kind }}" = claude ]; then
+            curl --retry 5 -fsSL https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.356.tgz -o claude.tgz
+            mkdir claude; "$SYSTEMROOT/System32/tar.exe" -xzf claude.tgz -C claude; exe=$(find "$PWD/claude" -name claude.exe | head -1); test -n "$exe"; "$exe" --version
+            echo "CLAUDE_EXE=$(cygpath -w "$exe")" >> "$GITHUB_ENV"
+          else
+            curl --retry 5 -fsSL https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.195/omo-windows-x64.exe -o omo.exe
+            echo "OMO_EXE=$(cygpath -w "$PWD/omo.exe")" >> "$GITHUB_ENV"
+          fi
+      - name: The display's scale
+        shell: pwsh
+        working-directory: apps/desktop
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/perf/dpi.ps1 -Percent ${{ matrix.scale }} -Out "$env:RUNNER_TEMP/dpi.json"
+          Get-Content "$env:RUNNER_TEMP/dpi.json"
+      - name: Look
+        working-directory: apps/desktop
+        env:
+          KIND: ${{ matrix.kind }}
+          SCALE: ${{ matrix.scale }}
+          ASKS: ${{ matrix.asks }}
+          ROUNDS: "5"
+        run: |
+          set -euo pipefail
+          OUT="$(cygpath -w "$RUNNER_TEMP/out")" bun scripts/question-window/look.mts
+      - name: Seal the pictures
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"; test -d out; mkdir sealed
+          openssl rand -hex 32 > pass; "$SYSTEMROOT/System32/tar.exe" -czf out.tgz out
+          openssl enc -aes-256-cbc -pbkdf2 -in out.tgz -out sealed/out.enc -pass file:pass
+          openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/apps/desktop/scripts/question-window/pictures.pub" -in pass -out sealed/pass.enc; rm pass
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sealed-${{ matrix.kind }}-${{ matrix.scale }}
+          path: ${{ runner.temp }}/sealed
+          retention-days: 1
