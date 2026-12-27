@@ -1,4 +1,4 @@
-import { isJsonObject, type JsonObject } from "@doriface/protocol";
+import type { JsonObject } from "@doriface/protocol";
 
 export const VERSION = "2026-07-28";
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
@@ -100,4 +100,9 @@ function decoded(value: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+/** Kept here: the job that deploys this Worker installs nothing, so only types come from the workspace. */
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

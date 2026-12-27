@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import worker from "./worker.ts";
 
@@ -61,4 +63,15 @@ test("the source prints nothing and writes only the record (#2780)", async () =>
   expect(sources.filter(({ text }) => text.includes(".writeDataPoint(")).map(({ file }) => file)).toEqual([
     "src/record.ts",
   ]);
+});
+
+test("the Worker builds with nothing installed, as the job that deploys it builds it (#2780)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-bare-"));
+  try {
+    cpSync(join(APP, "src"), join(dir, "src"), { recursive: true });
+    const { success, logs } = await Bun.build({ entrypoints: [join(dir, "src/worker.ts")], throw: false });
+    expect({ success, logs: logs.map(String) }).toEqual({ success: true, logs: [] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
