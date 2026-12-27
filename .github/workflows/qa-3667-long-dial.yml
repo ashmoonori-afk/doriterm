@@ -39,8 +39,8 @@ jobs:
           powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption; (Get-CimInstance Win32_Processor).Name"
       - name: Dial
         env:
-          MINUTES: ${{ inputs.minutes || '6' }}
-          AFTER: ${{ inputs.after || '2' }}
-          STILL_S: ${{ inputs.minutes && '300' || '110' }}
-          GOES_S: ${{ inputs.minutes && '60' || '50' }}
+          MINUTES: ${{ inputs.minutes || '200' }}
+          AFTER: ${{ inputs.after || '10' }}
+          STILL_S: 300
+          GOES_S: 60
         run: bun qa/leak.ts 2>&1 | sed 's/pair#[^ ]*/pair#x/g'; exit ${PIPESTATUS[0]}
