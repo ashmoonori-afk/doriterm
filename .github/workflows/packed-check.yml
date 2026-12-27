@@ -23,7 +23,7 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { os: windows-2025, artifact: desktop-win-x64, rows: "start:10" }
+          - { os: macos-15, artifact: desktop-mac-arm64, rows: "killed:5" }
     timeout-minutes: 60
     defaults:
       run:
