@@ -130,6 +130,15 @@ jobs:
         with:
           name: gate-x64
           path: C:\gate
+      - name: The look finds a program that is busy
+        shell: powershell
+        run: |
+          $busy = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'while ($true) {}'
+          Start-Sleep -Seconds 3
+          C:\gate\gate.exe --look
+          Stop-Process -Id $busy.Id
+          Start-Sleep -Seconds 3
+          C:\gate\gate.exe --look
       - name: As on the PC
         shell: powershell
         env:

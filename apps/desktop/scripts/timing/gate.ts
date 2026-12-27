@@ -5,6 +5,7 @@
  * for itself. The wait is the helper's own last "text_after_speech_ms", as in every measurement before; 2000 ms is within.
  *
  *   gate.exe [--passes 5] [--out results]        beside helper, model, recordings, sentences.tsv and files.json
+ *   gate.exe --look                              only says what the PC is and does, in about 25 s
  *   bun gate.ts --pack <helper dir> <download dir> <package dir>      in CI: puts these together
  *
  * Exits 0 when every recording was within 2 s, 1 when one was not or did not run, 2 when the check could not start.
@@ -97,25 +98,33 @@ interface Facts {
   readonly [name: string]: unknown;
   readonly physicalCores?: number;
 }
-/** What the PC is and does; its whole load is taken over the same ten seconds. */
+/** What PowerShell said; words it cannot use must not stop the measurement. */
+function factsIn(said: string): Facts {
+  try {
+    return JSON.parse(/^\{.*\}/m.exec(said)?.[0] ?? "") as Facts;
+  } catch {
+    return { facts: "POWERSHELL SAID NOTHING USABLE", said: said.slice(0, 500) };
+  }
+}
+/** What the PC is and does. Its load is taken over ten quiet seconds first: PowerShell itself costs some. */
 async function look(): Promise<Facts> {
   const before = clock();
+  await Bun.sleep(10_000);
+  const after = clock();
   const encoded = Buffer.from(FACTS, "utf16le").toString("base64");
   const child = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
     stdout: "pipe",
     stderr: "ignore",
   });
   const said = await new Response(child.stdout).text();
-  const after = clock();
   const loadPercent = Math.round((1000 * (after.busy - before.busy)) / (after.all - before.all)) / 10;
   const memory = Math.round(freemem() / 2 ** 20) + " of " + Math.round(totalmem() / 2 ** 20) + " MB free";
-  const facts = /^\{.*\}/m.exec(said)?.[0];
   return {
     at: new Date().toISOString(),
     loadPercent,
     memory,
     upHours: Math.round(uptime() / 360) / 10,
-    ...(facts === undefined ? { facts: "POWERSHELL SAID NOTHING USABLE" } : (JSON.parse(facts) as Facts)),
+    ...factsIn(said),
   };
 }
 
@@ -194,7 +203,7 @@ async function dictate(root: string, name: string): Promise<Outcome> {
         ", waits " +
         waits.length +
         ", " +
-        log.slice(-400),
+        log.slice(-400).replaceAll(/\s+/g, " "),
     wallMs: Math.round(wallMs),
     otherLoadPercent: Number.isFinite(other) ? Math.round(other * 10) / 10 : null,
     longestStallMs: Math.round(Math.max(0, stall)),
@@ -334,12 +343,14 @@ const { values, positionals } = parseArgs({
     pack: { type: "boolean" },
     passes: { type: "string", default: "5" },
     out: { type: "string", default: "results" },
+    look: { type: "boolean" },
   },
 });
 if (values.pack === true) {
   const [helper = "", downloads = "", into = ""] = positionals.map((path) => resolve(path));
   pack(helper, downloads, into);
-} else
+} else if (values.look === true) console.log(JSON.stringify(await look(), null, 1));
+else
   try {
     // Compiled, the files lie beside the program.
     const root = existsSync(join(dirname(process.execPath), "files.json")) ? dirname(process.execPath) : process.cwd();
