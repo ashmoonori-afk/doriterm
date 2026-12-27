@@ -1,0 +1,46 @@
+name: QA 3667 dialing for a long time on Windows 11
+
+# Temporary, never merged (#3667): the reported versions, herdr-core 0.1.22 and doriface-host 0.1.47, both x64. One computer
+# dials another one with the real "doriface-host connect" while that one is held still and let go again.
+on:
+  push:
+    branches: [qa/3667-long-dial]
+  workflow_dispatch:
+    inputs:
+      minutes: { description: Minutes of dialing, default: "200" }
+      after: { description: Minutes watched after the removal, default: "10" }
+permissions:
+  contents: read
+jobs:
+  dial:
+    name: Windows 11, x64 programs
+    runs-on: windows-11-arm
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+      - name: The reported versions, by their sums
+        run: |
+          cd "$RUNNER_TEMP"; url=https://github.com/sisyphuslabs/doriterm/releases/download/v0.1.47; file=Doriterm-0.1.47-x64-setup.exe
+          curl --retry 5 -fsSLO "$url/$file"; curl --retry 5 -fsSLO "$url/SHA256SUMS.txt"
+          want=$(awk -v f="$file" '{ sub(/^\*/, "", $2) } $2 == f { print $1 }' SHA256SUMS.txt); have=$(sha256sum "$file" | cut -d' ' -f1); [ -n "$want" ] && [ "$want" = "$have" ]
+          7z x -y -oapp "$file" > /dev/null; inner=$(find app -name 'app-64.7z' | head -1); if [ -n "$inner" ]; then 7z x -y -oinner "$inner" > /dev/null; fi
+          host=$(find . -name doriface-host.exe | head -1); test -n "$host"; echo "HOST=$(cygpath -m "$PWD/$host")" >> "$GITHUB_ENV"
+          curl --retry 5 -fsSL https://releases.herdr.dev/core/0.1.22/herdr-core-windows-x86_64.zip -o hc.zip; mkdir hc; "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w hc.zip)" -C "$(cygpath -w hc)"
+          echo "HC=$(cygpath -m "$PWD/hc/herdr-core.exe")" >> "$GITHUB_ENV"; "$host" --version; ./hc/herdr-core.exe --version
+          powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption; (Get-CimInstance Win32_Processor).Name"
+      - name: Dial
+        env:
+          MINUTES: ${{ inputs.minutes || '6' }}
+          AFTER: ${{ inputs.after || '2' }}
+          STILL_S: ${{ inputs.minutes && '300' || '110' }}
+          GOES_S: ${{ inputs.minutes && '60' || '50' }}
+        run: bun qa/leak.ts 2>&1 | sed 's/pair#[^ ]*/pair#x/g'; exit ${PIPESTATUS[0]}
