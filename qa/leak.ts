@@ -12,7 +12,7 @@ const HOST = process.env["HOST"] ?? "",
 const MINUTES = Number(process.env["MINUTES"] ?? "200"),
   AFTER = Number(process.env["AFTER"] ?? "10");
 const [STILL, GOES] = [Number(process.env["STILL_S"] ?? "300"), Number(process.env["GOES_S"] ?? "60")];
-const ROOT = mkdtempSync(join(tmpdir(), "leak-"));
+const ROOT = mkdtempSync(join(process.env["LEAK_DIR"] ?? tmpdir(), "leak-"));
 const say = (...what: unknown[]): void => console.log(new Date().toISOString().slice(11, 19), ...what);
 const place = (name: string): { dir: string; env: NodeJS.ProcessEnv; session: string } => {
   const dir = join(ROOT, name);
@@ -33,7 +33,8 @@ const place = (name: string): { dir: string; env: NodeJS.ProcessEnv; session: st
   return { dir, env, session };
 };
 const [a, b] = [place("a"), place("b")];
-const hc = (...args: string[]): string => execFileSync(HC, args, { env: a.env, timeout: 60_000 }).toString();
+const hc = (...args: string[]): string =>
+  execFileSync(HC, args, { env: a.env, timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
 const freeze = (pid: number, still: boolean): void => {
   if (!WINDOWS) return void process.kill(pid, still ? "SIGSTOP" : "SIGCONT");
   const { symbols: kernel } = dlopen("kernel32.dll", {
@@ -162,8 +163,11 @@ try {
   one.kill();
   pair.kill();
   say("paired; b is", id === "" ? "?" : "known");
-  hc("server", "start");
-  const quote = (s: string): string => (WINDOWS ? '"' + s + '"' : "'" + s + "'");
+  hc(
+    "server",
+    "start",
+  ); /** As in the report: the bare command, without quotes on Windows, so the paths here hold no blank. */
+  const quote = (s: string): string => (WINDOWS ? s.replaceAll("/", "\\") : "'" + s + "'");
   const status = JSON.parse(hc("server", "status", "--json")) as { core?: { pid?: number }; pid?: number };
   const pid = status.pid ?? status.core?.pid;
   if (pid !== undefined) corePids.add(pid);
