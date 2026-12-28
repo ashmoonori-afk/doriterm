@@ -96,6 +96,7 @@ std::optional<std::string> Decoder::Decode(whisper_context* context, std::vector
   options.abort_callback_user_data = this;
   whisper_set_draft(draft_.data(), static_cast<int>(draft_.size()));
   const bool failed = whisper_full(context, options, samples.data(), count) != 0;
+  whisper_say_split(context);
   if (resumed_.load() || overtaken_.load()) std::fprintf(stderr, "timing dropped_ms=%lld\n", Milliseconds(Clock::now() - started));
   if (failed || Unwanted()) return std::nullopt;
   std::fprintf(stderr, "timing %s_ms=%d decode_ms=%lld\n", previewing_ ? "preview" : "phrase", count / (kSampleRate / 1000),

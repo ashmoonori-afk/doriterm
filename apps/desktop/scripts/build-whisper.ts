@@ -187,8 +187,9 @@ ${PROMPT}`,
  * ggml has no portable build with MSVC.
  */
 export function configureArguments(paths: { project: string; source: string; build: string }, arch: string): string[] {
-  const [c, cxx] = arch === "arm64" ? ["clang", "clang++"] : ["cl", "cl"];
-  const target = "aarch64-pc-windows-msvc";
+  const clang = arch === "arm64" || process.env["QA_COMPILER"] === "clang";
+  const [c, cxx] = clang ? ["clang", "clang++"] : ["cl", "cl"];
+  const target = arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
   return [
     "-S",
     paths.project,
@@ -201,9 +202,20 @@ export function configureArguments(paths: { project: string; source: string; bui
     `-DWHISPER_SOURCE=${paths.source.replaceAll("\\", "/")}`,
     `-DCMAKE_C_COMPILER=${c}`,
     `-DCMAKE_CXX_COMPILER=${cxx}`,
-    ...(arch === "arm64" ? [`-DCMAKE_C_COMPILER_TARGET=${target}`, `-DCMAKE_CXX_COMPILER_TARGET=${target}`] : []),
+    ...(clang ? [`-DCMAKE_C_COMPILER_TARGET=${target}`, `-DCMAKE_CXX_COMPILER_TARGET=${target}`] : []),
+    ...(process.env["QA_FLAGS"] ?? "").split(" ").filter((flag) => flag !== ""),
   ];
 }
+
+const SAY_SPLIT = `
+/** For measuring only: where the last call's time went. */
+void whisper_say_split(struct whisper_context * ctx) {
+    auto * s = ctx->state;
+    fprintf(stderr, "split mel=%.0f encode=%.0f/%d decode=%.0f/%d prompt=%.0f/%d sample=%.0f audio_ctx=%d\\n", s->t_mel_us/1e3, s->t_encode_us/1e3, s->n_encode, s->t_decode_us/1e3, s->n_decode, s->t_prompt_us/1e3, s->n_prompt, s->t_sample_us/1e3, s->exp_n_audio_ctx);
+    s->t_mel_us = s->t_encode_us = s->t_decode_us = s->t_prompt_us = s->t_sample_us = 0;
+    s->n_encode = s->n_decode = s->n_prompt = 0;
+}
+`;
 
 async function fetchSource(into: string): Promise<string> {
   const source = join(into, `whisper.cpp-${COMMIT}`);
@@ -227,8 +239,8 @@ async function fetchSource(into: string): Promise<string> {
     await Bun.write(path, edit((await Bun.file(path).text()).replaceAll("\r\n", "\n")));
   };
   await change("ggml/src/CMakeLists.txt", withWindowsArm);
-  await change("src/whisper.cpp", (text) => withDraft(withPromptStop(withLastingThreads(text))));
-  await change("include/whisper.h", withDraftDeclared);
+  await change("src/whisper.cpp", (text) => withDraft(withPromptStop(withLastingThreads(text))) + SAY_SPLIT);
+  await change("include/whisper.h", (text) => withDraftDeclared(text).replace("    WHISPER_API int whisper_full(\n", "    WHISPER_API void whisper_say_split(struct whisper_context * ctx);\n    WHISPER_API int whisper_full(\n"));
   return source;
 }
 
