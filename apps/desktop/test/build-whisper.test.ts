@@ -6,6 +6,7 @@ import {
   withLastingThreads,
   withPromptStop,
   withWindowsArm,
+  withX64Kernel,
 } from "../scripts/build-whisper.ts";
 
 const paths = { project: "C:\\app\\whisper", source: "C:\\app\\source", build: "C:\\app\\build" };
@@ -32,8 +33,8 @@ describe("the speech-whisper build (#749)", () => {
     expect(() => withLastingThreads("before\nafter")).toThrow("threads");
   });
 
-  test("a whisper.cpp that listens, writes words or declares them elsewhere fails the build", () => {
-    for (const patch of [withPromptStop, withDraft, withDraftDeclared])
+  test("a whisper.cpp that listens, writes words, declares them or multiplies elsewhere fails the build", () => {
+    for (const patch of [withPromptStop, withDraft, withDraftDeclared, withX64Kernel])
       expect(() => patch("before\nafter")).toThrow("whisper.cpp");
   });
 

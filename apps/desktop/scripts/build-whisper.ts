@@ -182,6 +182,90 @@ ${PROMPT}`,
   ]);
 }
 
+const X64_KERNEL = `#if defined(__AVX2__)
+// The four interleaved columns of an 8-bit block times rows of 8-bit blocks, 8 bytes at a time.
+template <int rows, typename Rows>
+static void gemm_q8_0_4x8_avx2(int n, float * s, size_t bs, const void * vx, const Rows * a, int nc) {
+    const int nb = n / QK8_0;
+    for (int x = 0; x < nc / 4; x++) {
+        const block_q8_0x4 * b = (const block_q8_0x4 *) vx + x * nb;
+        __m128 sums[rows];
+        for (int m = 0; m < rows; m++) sums[m] = _mm_setzero_ps();
+        for (int l = 0; l < nb; l++) {
+            __m256i part[rows];
+            for (int m = 0; m < rows; m++) part[m] = _mm256_setzero_si256();
+            for (int k = 0; k < 4; k++) {
+                const __m256i column = _mm256_loadu_si256((const __m256i *) (b[l].qs + k * 32));
+                const __m256i size = _mm256_abs_epi8(column);
+                for (int m = 0; m < rows; m++) {
+                    int64_t eight;
+                    memcpy(&eight, a[l].qs + (k * rows + m) * 8, 8);
+                    const __m256i row = _mm256_sign_epi8(_mm256_set1_epi64x(eight), column);
+#if defined(__AVX512VNNI__) && defined(__AVX512VL__)
+                    part[m] = _mm256_dpbusd_epi32(part[m], size, row);
+#elif defined(__AVXVNNI__)
+                    part[m] = _mm256_dpbusd_avx_epi32(part[m], size, row);
+#else
+                    part[m] = _mm256_add_epi32(part[m], _mm256_madd_epi16(_mm256_set1_epi16(1), _mm256_maddubs_epi16(size, row)));
+#endif
+                }
+            }
+            const __m128 scale = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *) b[l].d));
+            const ggml_fp16_t * d = (const ggml_fp16_t *) &a[l].d;
+            for (int m = 0; m < rows; m++) {
+                const __m128i four = _mm_hadd_epi32(_mm256_castsi256_si128(part[m]), _mm256_extracti128_si256(part[m], 1));
+                sums[m] = _mm_fmadd_ps(_mm_cvtepi32_ps(four), _mm_mul_ps(scale, _mm_set1_ps(GGML_CPU_FP16_TO_FP32(d[m]))), sums[m]);
+            }
+        }
+        for (int m = 0; m < rows; m++) _mm_storeu_ps(s + m * bs + x * 4, sums[m]);
+    }
+}
+#endif
+`;
+const PLAIN_KERNELS = 'extern "C" {\n\nvoid ggml_gemv_q4_0_4x4_q8_0_generic(';
+const COLUMNS = `                                     int                        nr,
+                                     int                        nc) {
+    const int qk                = QK8_0;
+    const int nb                = n / qk;
+    const int ncols_interleaved = 4;
+    const int blocklen          = 8;
+`;
+const ONE_ROW = `void ggml_gemv_q8_0_4x8_q8_0_generic(int                        n,
+                                     float * GGML_RESTRICT      s,
+                                     size_t                     bs,
+                                     const void * GGML_RESTRICT vx,
+                                     const void * GGML_RESTRICT vy,
+${COLUMNS}`;
+const FOUR_ROWS = ONE_ROW.replace("gemv", "gemm");
+const EIGHT_BIT = "    } else if (cur->type == GGML_TYPE_Q8_0) {\n";
+
+/**
+ * The model's weights are 8-bit, and most of the listening step multiplies them. ggml interleaves such weights and
+ * multiplies four columns by four rows at a time on ARM alone; this does the same on x64 from AVX2 up (#749).
+ */
+export function withX64Kernel(repack: string): string {
+  const first = (body: string, call: string): string =>
+    body.replace(") {\n", `) {\n#if defined(__AVX2__)\n    ${call}\n    return;\n#endif\n`);
+  return replaced(repack, "multiplies 8-bit weights", [
+    [PLAIN_KERNELS, `${X64_KERNEL}\n${PLAIN_KERNELS}`],
+    [ONE_ROW, first(ONE_ROW, "gemm_q8_0_4x8_avx2<1>(n, s, bs, vx, (const block_q8_0 *) vy, nc);")],
+    [
+      FOUR_ROWS,
+      first(
+        FOUR_ROWS,
+        "for (int y = 0; y < nr / 4; y++) gemm_q8_0_4x8_avx2<4>(n, s + y * 4 * bs, bs, vx, (const block_q8_0x4 *) vy + y * (n / QK8_0), nc);",
+      ),
+    ],
+    [
+      EIGHT_BIT,
+      `${EIGHT_BIT}        if (ggml_cpu_has_avx2() && cur->ne[1] % 4 == 0) {
+            return &q8_0_4x8_q8_0;
+        }
+`,
+    ],
+  ]);
+}
+
 /**
  * What configures the build: MSVC on x64, whose headers refuse a clang older than they expect, and clang on arm64, where
  * ggml has no portable build with MSVC.
@@ -229,6 +313,7 @@ async function fetchSource(into: string): Promise<string> {
   await change("ggml/src/CMakeLists.txt", withWindowsArm);
   await change("src/whisper.cpp", (text) => withDraft(withPromptStop(withLastingThreads(text))));
   await change("include/whisper.h", withDraftDeclared);
+  await change("ggml/src/ggml-cpu/repack.cpp", withX64Kernel);
   return source;
 }
 
