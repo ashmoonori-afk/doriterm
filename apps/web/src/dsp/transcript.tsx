@@ -185,7 +185,7 @@ export function Transcript({ main, refocus }: { readonly main: DspNode | undefin
         </div>
         {/* As wide as the column, out of sight and out of reach of find and select all. */}
         <div className="h-0 overflow-clip" aria-hidden inert>
-          <div ref={trial} className="invisible mx-auto w-full max-w-[880px] select-none [contain:layout_paint_style]">
+          <div ref={trial} className="invisible mx-auto w-full max-w-[880px] [contain:layout_paint_style]">
             {measuring.map((row) => (
               <div key={row.key} className="flex flex-col px-4 pb-5">
                 <TurnRowView row={row} />
