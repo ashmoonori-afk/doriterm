@@ -4,14 +4,14 @@ name: Korean dictation, speed
 # build and each CPU library in turns on one runner, and where its time goes.
 on:
   push:
-    branches: [qa/4754-speed]
+    branches: [qa/4754-clang]
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: korean-speed
+  group: korean-speed-clang
   cancel-in-progress: true
 
 jobs:
@@ -21,12 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: windows-2025, name: msvc, compiler: cl, flags: "" }
-          - { arch: x64, runner: windows-2025, name: msvc-fast, compiler: cl, flags: "-DGGML_LLAMAFILE=ON" }
-          - { arch: x64, runner: windows-2025, name: clang, compiler: clang, flags: "" }
-          - { arch: x64, runner: windows-2025, name: clang-fast, compiler: clang, flags: "-DGGML_LLAMAFILE=ON" }
-          - { arch: arm64, runner: windows-11-arm, name: clang, compiler: clang, flags: "" }
-          - { arch: arm64, runner: windows-11-arm, name: clang-fast, compiler: clang, flags: "-DGGML_LLAMAFILE=ON" }
+          - { arch: x64, runner: windows-2022, name: clang, compiler: clang, flags: "" }
+          - { arch: x64, runner: windows-2022, name: clang-fast, compiler: clang, flags: "-DGGML_LLAMAFILE=ON" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -66,10 +62,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: windows-2022, try: 1 }
           - { arch: x64, runner: windows-2025, try: 1 }
           - { arch: x64, runner: windows-2025, try: 2 }
-          - { arch: arm64, runner: windows-11-arm, try: 1 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     defaults:
@@ -87,6 +81,18 @@ jobs:
         with:
           pattern: speed-${{ matrix.arch }}-*
           path: ${{ runner.temp }}/builds
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: speed-x64-msvc
+          path: ${{ runner.temp }}/builds/speed-x64-msvc
+          run-id: 52234086101
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: speed-x64-msvc-fast
+          path: ${{ runner.temp }}/builds/speed-x64-msvc-fast
+          run-id: 52234086101
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gate-x64
