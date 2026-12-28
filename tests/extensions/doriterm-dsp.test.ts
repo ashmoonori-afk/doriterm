@@ -866,6 +866,24 @@ describe("doriterm-dsp composer slash commands", () => {
     expect((menu?.["items"] as { name: string }[] | undefined)?.[2]?.name).toBe("resume");
   });
 
+  test("with each key's events a held Down moves on, letting it go changes nothing, and Enter picks what is highlighted (#4689)", async () => {
+    const harness = await createHarness({ exposeFocusedEditor: true, commands: [] });
+    await openMenu(harness, "/re");
+
+    harness.sendEvent({ ev: "mark", id: "dock/slashmenu", n: 7 });
+    for (const key of ["\u001b[B", "\u001b[1;1:2B", "\u001b[1;65:2B", "\u001b[1;1:3B"]) harness.sendKey(key);
+    const root = await harness.waitFor(
+      (node) => findOneByKind(node, "slashMenu")?.p["moves"] === 3,
+      "three moves count",
+    );
+    const menu = findOneByKind(root, "slashMenu")?.p;
+    const highlighted = (menu?.["items"] as { name: string }[] | undefined)?.[Number(menu?.["index"])]?.name;
+    expect(menu).toMatchObject({ mark: 7, index: 3 });
+    harness.sendKey("\r");
+    harness.sendKey("\u001b[13;1:3u");
+    expect(harness.setEditorTextCalls()).toEqual([`/${highlighted} `]);
+  });
+
   test("the first message for 500 commands holds every name but few descriptions, and the rest follow (#4689)", async () => {
     const commands = Array.from({ length: 500 }, (_, i) => ({
       name: `command-${String(i).padStart(3, "0")}`,

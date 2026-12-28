@@ -1,8 +1,20 @@
 /** The extension's node for the composer's slash menu. */
 export const SLASH_MENU_ID = "dock/slashmenu";
-const UP = "\u001b[A";
-const DOWN = "\u001b[B";
 const BACKSPACE = "\u007f";
+/** What a key's escape sequence starts with; the patterns below read what follows it. */
+const CSI = "\u001b[";
+/** Up or Down as it is pressed or held, also in the form a program gets that asks for each key's events (kitty keyboard). */
+const ARROW = /^(?:1;(\d+)(?::[12])?)?([AB])$/;
+/** A key let go, which such a program is told as well. */
+const RELEASE = /^\d+(?::\d*)*;\d*:3(?:;[\d:]*)?[A-Za-z~]$/;
+/** The bits of the lock keys; any other modifier makes an arrow another key. */
+const LOCKS = 64 | 128;
+
+function arrowOf(data: string): 1 | -1 | undefined {
+  const arrow = data.startsWith(CSI) ? ARROW.exec(data.slice(CSI.length)) : null;
+  if (arrow === null || ((Number(arrow[1] ?? 1) - 1) & ~LOCKS) !== 0) return undefined;
+  return arrow[2] === "A" ? -1 : 1;
+}
 
 /** The arrows sent since the newest marker, and that marker; what the menu replays on the extension's answer. */
 export interface SlashKeys {
@@ -43,11 +55,13 @@ export class SlashKeyLog {
 
   /** Takes one input; the marker to send before or behind it, if any. */
   typed(data: string, menuOpen: boolean): { readonly before?: number; readonly behind?: number } {
+    if (data.startsWith(CSI) && RELEASE.test(data.slice(CSI.length))) return {};
     const lost = this.#lost;
     this.#lost = false;
-    if (data === UP || data === DOWN) {
+    const arrow = arrowOf(data);
+    if (arrow !== undefined) {
       const before = lost && (menuOpen || this.#word) ? { before: this.#next() } : {};
-      this.#keys = { mark: this.#keys.mark, arrows: [...this.#keys.arrows, data === UP ? -1 : 1] };
+      this.#keys = { mark: this.#keys.mark, arrows: [...this.#keys.arrows, arrow] };
       return before;
     }
     if (data.startsWith("/")) this.#word = true;

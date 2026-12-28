@@ -250,11 +250,13 @@ let seq = 0, open = false, index = 0, mark = 0, moves = 0, buffer = "";
 const frame = (ops) => out("f", { sf: "s1", s: ++seq, ops });
 const answer = () => frame([["set", "dock/slashmenu", { index, mark, moves }]]);
 process.stdin.setRawMode(true);
+// As omo does, when told so: the program hears each key's press, repeat and release.
+if (process.argv[2] === "events") process.stdout.write("\x1b[>7u");
 out("q", { q: "hello", v: [1], app: "omo" });
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
   for (;;) {
-    const key = /^(?:\x1b_dsp;(.);(.*?)\x1b\\|\x1b\[[AB]|[^\x1b])/s.exec(buffer);
+    const key = /^(?:\x1b_dsp;(.);(.*?)\x1b\\|\x1b\[[AB]|\x1b\[[\d;:]+[A-Za-z~]|[^\x1b])/s.exec(buffer);
     if (key === null) return;
     buffer = buffer.slice(key[0].length);
     if (key[1] === "r") {
@@ -285,54 +287,58 @@ const ONE_WAY_MS = 400;
 /** The answer to a marker, not the frame that opens the menu: that one still names the marker before. */
 const ANSWERED_MARK = /"set","dock\/slashmenu",\{[^}]*"mark":[1-9]/;
 
-test("over a slow link the highlight moves at once, Enter takes it unanswered, and the program's position wins (#4689)", async ({
-  page,
-}) => {
-  await page.addInitScript((key) => localStorage.setItem(key, "on"), SETTING);
-  let delay = 0;
-  let marked = Promise.withResolvers<void>();
-  await page.routeWebSocket(/\/v1\/hc/, (socket) => {
-    const server = socket.connectToServer();
-    socket.onMessage((message) => void setTimeout(() => server.send(message), delay));
-    server.onMessage((message) =>
-      setTimeout(() => {
-        socket.send(message);
-        if (ANSWERED_MARK.test(message.toString())) marked.resolve();
-      }, delay),
-    );
+for (const [told, events] of [
+  ["", ""],
+  [", also for a program told of each key's release", " events"],
+] as const)
+  test(`over a slow link the highlight moves at once, Enter takes it unanswered, and the program's position wins (#4689)${told}`, async ({
+    page,
+  }) => {
+    await page.addInitScript((key) => localStorage.setItem(key, "on"), SETTING);
+    let delay = 0;
+    let marked = Promise.withResolvers<void>();
+    await page.routeWebSocket(/\/v1\/hc/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((message) => void setTimeout(() => server.send(message), delay));
+      server.onMessage((message) =>
+        setTimeout(() => {
+          socket.send(message);
+          if (ANSWERED_MARK.test(message.toString())) marked.resolve();
+        }, delay),
+      );
+    });
+    await page.goto("/");
+    const terminal = await openNewTerminal(page);
+    const path = test.info().outputPath("marking-agent.mjs");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, MARKING_AGENT);
+    await terminal.getByRole("textbox").focus();
+    await page.keyboard.type(`node ${path}${events}`);
+    await page.keyboard.press("Enter");
+    const surface = page.locator("[data-dsp-surface]");
+    await expect(surface).toBeVisible({ timeout: 20_000 });
+
+    delay = ONE_WAY_MS;
+    const highlighted = surface.getByRole("option", { selected: true });
+    /** Opens the menu and waits for the answer to the marker behind the slash: the first an arrow can be shown on. */
+    const openMarked = async (): Promise<void> => {
+      marked = Promise.withResolvers<void>();
+      await page.keyboard.press("/");
+      await marked.promise;
+      await expect(highlighted).toContainText("/reload", { timeout: 10_000 });
+    };
+
+    await openMarked();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(highlighted, "shown before any answer can be back").toContainText("/resume", { timeout: ONE_WAY_MS });
+    await page.keyboard.press("Enter");
+    await expect(surface.getByRole("textbox")).toContainText("/resume ", { timeout: 10_000 });
+
+    await openMarked();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(highlighted, "the browser's own guess").toContainText("/share", { timeout: ONE_WAY_MS });
+    await expect(highlighted, "the program moved by two, and it wins").toContainText("/tree", { timeout: 10_000 });
   });
-  await page.goto("/");
-  const terminal = await openNewTerminal(page);
-  const path = test.info().outputPath("marking-agent.mjs");
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, MARKING_AGENT);
-  await terminal.getByRole("textbox").focus();
-  await page.keyboard.type(`node ${path}`);
-  await page.keyboard.press("Enter");
-  const surface = page.locator("[data-dsp-surface]");
-  await expect(surface).toBeVisible({ timeout: 20_000 });
-
-  delay = ONE_WAY_MS;
-  const highlighted = surface.getByRole("option", { selected: true });
-  /** Opens the menu and waits for the answer to the marker behind the slash: the first an arrow can be shown on. */
-  const openMarked = async (): Promise<void> => {
-    marked = Promise.withResolvers<void>();
-    await page.keyboard.press("/");
-    await marked.promise;
-    await expect(highlighted).toContainText("/reload", { timeout: 10_000 });
-  };
-
-  await openMarked();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await expect(highlighted, "shown before any answer can be back").toContainText("/resume", { timeout: ONE_WAY_MS });
-  await page.keyboard.press("Enter");
-  await expect(surface.getByRole("textbox")).toContainText("/resume ", { timeout: 10_000 });
-
-  await openMarked();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await expect(highlighted, "the browser's own guess").toContainText("/share", { timeout: ONE_WAY_MS });
-  await expect(highlighted, "the program moved by two, and it wins").toContainText("/tree", { timeout: 10_000 });
-});

@@ -1021,10 +1021,16 @@ export default function (pi: ExtensionAPI) {
 
   /**
    * The key a chunk of terminal input stands for, as the plain bytes a legacy terminal sends. A terminal in the kitty
-   * keyboard mode sends Escape, Enter and modified keys as `CSI code ; mods : event u`, and each release as well, so
-   * those are read here; a release is no key at all.
+   * keyboard mode sends Escape, Enter and modified keys as `CSI code ; mods : event u`, a held arrow as `CSI 1 ; mods : 2 A`,
+   * and each release as well, so those are read here; a release is no key at all.
    */
   const keyOf = (data: string): string | null => {
+    const arrow = /^\u001b\[1;(\d+)(?::([123]))?([A-D])$/.exec(data);
+    if (arrow !== null) {
+      if (arrow[2] === "3") return null;
+      // The lock keys' bits make no other key of it.
+      return ((Number(arrow[1]) - 1) & 63) === 0 ? `${ESC}[${arrow[3]}` : data;
+    }
     const kitty = /^\u001b\[(\d+)(?:;(\d+)(?::(\d+))?)?(?:;[\d:]+)?u$/.exec(data);
     if (kitty === null) return data;
     if (kitty[3] === "3") return null;

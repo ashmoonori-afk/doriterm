@@ -61,4 +61,34 @@ describe("the slash menu's highlight before the extension answers (#4689)", () =
     const plain = new SlashKeyLog();
     expect(["h", "i", " ", "\r", UP].map((key) => plain.typed(key, false))).toEqual([{}, {}, {}, {}, {}]);
   });
+
+  test("a program told of each key's events: a held arrow moves it again, and letting a key go changes nothing", () => {
+    const { log, mark } = afterSlash();
+    const released = [
+      "\u001b[47;1:3u",
+      "\u001b[1;1:3B",
+      "\u001b[1;1:3A",
+      "\u001b[13;1:3u",
+      "\u001b[5;1:3~",
+      "\u001b[97:65;2:3u",
+    ];
+    expect(log.typed("\u001b[47;1:3u", true)).toEqual({});
+    log.typed(DOWN, true);
+    for (const key of released) expect([key, log.typed(key, true)]).toEqual([key, {}]);
+    expect(slashIndex({ index: 0, mark, moves: 0 }, log.keys, 6)).toBe(1);
+    for (const key of ["\u001b[1;1:2B", "\u001b[1;65:2B", "\u001b[1;1:1A", "\u001b[1;1B"]) log.typed(key, true);
+    expect(slashIndex({ index: 0, mark, moves: 0 }, log.keys, 6)).toBe(3);
+    expect(log.keys.mark).toBe(mark);
+  });
+
+  test("letting a key go keeps the word: a letter behind it still sends its marker", () => {
+    const { log } = afterSlash();
+    log.typed("\u001b[47;1:3u", false);
+    expect(log.typed("t", false).behind).toBeNumber();
+  });
+
+  test("an arrow with another key held is no move", () => {
+    const { log, mark } = afterSlash();
+    expect(log.typed("\u001b[1;2B", true).behind).toBe(mark + 1);
+  });
 });
