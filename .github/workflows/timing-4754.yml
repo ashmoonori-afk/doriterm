@@ -1,0 +1,207 @@
+name: Korean dictation, timing
+
+# Throwaway, never merged: #4754's helper built from its head, its accuracy on both sets, and a try of the program that
+# times the 120 recordings on a PC. A commit whose message has [accuracy] reads all 96 recordings; [try n] times n passes.
+on:
+  push:
+    branches: [qa/4754-cure]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  HEAD_MEASURED: 6eff9bf8aff6f44bd1584daffc8280694e636d27
+
+jobs:
+  helper:
+    name: Helper (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025 }
+          - { arch: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The code is the head's, but for this branch's own files
+        run: |
+          git diff --name-only "$HEAD_MEASURED" HEAD
+          test -z "$(git diff --name-only "$HEAD_MEASURED" HEAD | grep -vE '^(\.github/workflows/timing-4754\.yml|apps/desktop/scripts/timing/(gate|compare)\.ts)$')"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: ${{ matrix.arch == 'arm64' }}
+      - run: bun install --frozen-lockfile
+      - name: Build
+        working-directory: apps/desktop
+        run: bun run build && sha256sum dist/native/speech-whisper.exe dist/native/*.dll
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helper-${{ matrix.arch }}
+          path: |
+            apps/desktop/dist/native/speech-whisper.exe
+            apps/desktop/dist/native/*.dll
+          if-no-files-found: error
+          retention-days: 7
+      - name: The model and the recordings
+        working-directory: apps/desktop
+        run: |
+          mkdir -p "$RUNNER_TEMP/speech" && cd "$RUNNER_TEMP/speech"
+          bun -e '
+            const { SPEECH_MODEL_FILES: files } = await import(process.env.GITHUB_WORKSPACE + "/apps/desktop/src/main/speech-model-files.ts");
+            const speech = "https://huggingface.co/datasets/google/fleurs/resolve/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/ko_kr/audio/test.tar.gz";
+            for (const [name, url, sum] of [[files.model.name, files.model.url, files.model.sha256], [files.vad.name, files.vad.url, files.vad.sha256], ["test.tar.gz", speech, "3489e529f2aad18d3357b746c5f955941d258b79dc60d8a102d5bced2a223184"]]) {
+              const sha = async () => new Bun.CryptoHasher("sha256").update(await Bun.file(name).bytes()).digest("hex");
+              if (!(await Bun.file(name).exists()) || (await sha()) !== sum) await Bun.write(name, await fetch(url));
+              if ((await sha()) !== sum) throw new Error("not the pinned " + name);
+              console.log("pinned", name);
+            }'
+          tar -xzf test.tar.gz
+      - name: The package for a PC
+        working-directory: apps/desktop
+        run: |
+          bun scripts/timing/gate.ts --pack dist/native "$RUNNER_TEMP/speech" "$RUNNER_TEMP/gate"
+          if [ "$RUNNER_ARCH" = X64 ]; then bun build --compile --target=bun-windows-x64-baseline scripts/timing/gate.ts --outfile "$RUNNER_TEMP/gate/gate.exe"; fi
+          cat "$RUNNER_TEMP/gate/files.json"; du -sh "$RUNNER_TEMP/gate"; ls "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-${{ matrix.arch }}
+          path: ${{ runner.temp }}/gate
+          if-no-files-found: error
+          retention-days: 7
+
+  accuracy:
+    name: Accuracy (${{ matrix.arch }})
+    needs: helper
+    if: contains(github.event.head_commit.message, '[accuracy]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025 }
+          - { arch: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # One reading of all recordings at a time.
+    concurrency:
+      group: korean-accuracy-${{ matrix.arch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.HEAD_MEASURED }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: ${{ matrix.arch == 'arm64' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helper-${{ matrix.arch }}
+          path: ${{ runner.temp }}/helper
+      - name: All 96 recordings, with the pull request's own script
+        working-directory: apps/desktop
+        run: |
+          sha256sum "$RUNNER_TEMP"/helper/*
+          bun scripts/whisper-recognition.ts "$RUNNER_TEMP/helper/speech-whisper.exe" "$RUNNER_TEMP/speech" --all
+
+  arm64:
+    name: 120 recordings (arm64)
+    needs: helper
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, '[arm64]') }}
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-arm64
+          path: ${{ runner.temp }}/gate
+      - run: cd "$RUNNER_TEMP/gate" && bun "$GITHUB_WORKSPACE/apps/desktop/scripts/timing/gate.ts" --passes 5 --out "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gate-results-arm64
+          path: ${{ runner.temp }}/results
+          retention-days: 7
+
+  x64:
+    name: 120 recordings (x64, ${{ matrix.runner }})
+    needs: helper
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, '[x64]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-x64
+          path: C:\gate
+      - shell: powershell
+        run: |
+          cd C:\gate
+          .\gate.exe --passes 5 --out C:\gate-results
+          "exit $LASTEXITCODE"
+          exit 0
+
+  compare:
+    name: Old and new (${{ matrix.runner }}, ${{ matrix.try }})
+    needs: helper
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, try: 1 }
+          - { runner: windows-2025, try: 1 }
+          - { runner: windows-2025, try: 2 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: speed-x64-msvc
+          path: ${{ runner.temp }}/builds/old
+          run-id: 52234086101
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helper-x64
+          path: ${{ runner.temp }}/builds/new
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-x64
+          path: ${{ runner.temp }}/gate
+      - run: bun apps/desktop/scripts/timing/compare.ts "$RUNNER_TEMP/builds" "$RUNNER_TEMP/gate" 5 2400
