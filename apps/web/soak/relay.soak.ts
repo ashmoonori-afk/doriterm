@@ -341,7 +341,7 @@ async function dragAndCopy(page: Page, terminal: Locator): Promise<void> {
   );
   const y = line.y + line.height / 2;
   const drag = async (): Promise<void> => {
-    await page.mouse.move(line.x + cell * 14.5, y);
+    await page.mouse.move(line.x + cell * 14.2, y);
     await page.mouse.down();
     await page.mouse.move(box.x - 20, y, { steps: 6 });
     await page.mouse.up();
