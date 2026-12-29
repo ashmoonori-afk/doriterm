@@ -39,7 +39,8 @@ import { HeldNotice } from "./held-notice.tsx";
 import { useHold } from "./typing-state.ts";
 import { useWheelScroll } from "./use-wheel-scroll.ts";
 import { useSelectionCells } from "./use-selection-cells.ts";
-import { useDragSelect } from "./use-drag-select.ts";
+import { useMultiClickSelect } from "./use-multi-click-select.ts";
+import { useShiftDragSelect } from "./use-shift-drag-select.ts";
 import { Ended } from "./ended.tsx";
 import {
   askingForKeyboard,
@@ -248,7 +249,8 @@ export function TerminalView(props: TerminalViewProps) {
   const scrollsPage = browsing || inputHeld;
   useWheelScroll(wt, options.scrollMultiplier, scrollsPage);
   useProgramWheel(wt, options.scrollMultiplier, scrollsPage);
-  useDragSelect(wt, () => hostSize.pressed(stream.current));
+  useShiftDragSelect(wt);
+  useMultiClickSelect(wt);
   useSelectionCells(wt);
   useBrowseMode(wt, browsing);
   const attachment = useTerminalAttach({
