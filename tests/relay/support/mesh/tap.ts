@@ -50,7 +50,35 @@ export interface Tap {
    * sent meanwhile arrives, in order: a line that stalls and recovers by itself. New connections pass.
    */
   pause(hostId: string): () => void;
+  /**
+   * From now on this host's open connections to `hostId` bring it at most `bytesPerSecond`, in order: a narrow line.
+   * What it sends passes at once. `carries` resolves once they brought that many bytes since.
+   */
+  pace(hostId: string, bytesPerSecond: number): { carries(bytes: number): Promise<void> };
   stop(): void;
+}
+
+/** A narrow line's far end: each piece takes the time its bytes need, after the one before it. */
+class Pace {
+  readonly #bytesPerSecond: number;
+  readonly #brought: (bytes: number) => void;
+  #last: Promise<void> = Promise.resolve();
+
+  constructor(bytesPerSecond: number, brought: (bytes: number) => void) {
+    this.#bytesPerSecond = bytesPerSecond;
+    this.#brought = brought;
+  }
+
+  bring(bytes: number, write: () => void): void {
+    const before = this.#last;
+    const step = async (): Promise<void> => {
+      await before;
+      await new Promise((resolve) => setTimeout(resolve, (bytes / this.#bytesPerSecond) * 1000));
+      write();
+      this.#brought(bytes);
+    };
+    this.#last = step();
+  }
 }
 
 interface Conn {
@@ -66,6 +94,7 @@ interface Conn {
   stalled: boolean;
   /** What waits for a paused connection to go on (`Tap.pause`); undefined while it is not paused. */
   paused: (() => void)[] | undefined;
+  pace: Pace | undefined;
 }
 
 /** Runs `step` now, or in its turn once the connection goes on. */
@@ -111,6 +140,7 @@ export function makeTap(upstreamPort: number | (() => number), ip?: string): Tap
           closes: new CloseFrameReader(),
           stalled: false,
           paused: undefined,
+          pace: undefined,
         };
         socket.data = conn;
         conns.add(socket);
@@ -126,8 +156,10 @@ export function makeTap(upstreamPort: number | (() => number), ip?: string): Tap
               const seen = conn.closes.codes.length;
               conn.closes.feed(bytes);
               closeCodes.push(...conn.closes.codes.slice(seen));
-              const kept = conn.paused === undefined ? bytes : bytes.slice();
-              inTurn(conn, () => void socket.write(kept));
+              const { pace } = conn;
+              const kept = conn.paused === undefined && pace === undefined ? bytes : bytes.slice();
+              const write = (): void => void socket.write(kept);
+              inTurn(conn, pace === undefined ? write : () => pace.bring(kept.byteLength, write));
             },
             close: () => (conn.stalled ? undefined : inTurn(conn, () => void socket.end())),
             error: () => (conn.stalled ? undefined : inTurn(conn, () => void socket.end())),
@@ -226,6 +258,18 @@ export function makeTap(upstreamPort: number | (() => number), ip?: string): Tap
           conn.paused = undefined;
           for (const step of waiting) step();
         }
+      };
+    },
+    pace(hostId, bytesPerSecond) {
+      let brought = 0;
+      const waiting: { readonly bytes: number; readonly resolve: () => void }[] = [];
+      const count = (bytes: number): void => {
+        brought += bytes;
+        for (const wait of waiting) if (brought >= wait.bytes) wait.resolve();
+      };
+      for (const { data } of conns) if (data.target === hostId) data.pace = new Pace(bytesPerSecond, count);
+      return {
+        carries: (bytes) => new Promise((resolve) => void waiting.push({ bytes, resolve })),
       };
     },
     stop() {
