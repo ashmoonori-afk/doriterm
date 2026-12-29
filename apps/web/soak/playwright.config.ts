@@ -22,7 +22,8 @@ export default defineConfig({
   outputDir: process.env["SOAK_OUTPUT_DIR"] ?? "soak-results",
   // Chromium's own user agent: a preset would claim one OS everywhere, and the app reads the OS from it.
   use: {
-    browserName: "chromium",
+    browserName: process.env["SOAK_BROWSER"] === "firefox" ? "firefox" : "chromium",
+    headless: process.env["QA_ONLY"] === undefined,
     baseURL: `http://127.0.0.1:${PORT}`,
     trace: "off",
     screenshot: "only-on-failure",

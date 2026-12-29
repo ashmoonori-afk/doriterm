@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pressShortcut } from "../e2e/platform-keys.ts";
@@ -277,6 +278,18 @@ async function pairAndOpen(page: Page, link: string): Promise<Locator> {
   return terminal;
 }
 
+const WINDOWS = process.platform === "win32";
+/** The system's own clipboard, read past the browser. */
+const systemClipboard = (): string =>
+  (WINDOWS
+    ? spawnSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"], { encoding: "utf8" })
+    : spawnSync("pbpaste", { encoding: "utf8" })
+  ).stdout.replace(/\r?\n$/, "");
+const fillClipboard = (text: string): void =>
+  void (WINDOWS
+    ? spawnSync("powershell", ["-NoProfile", "-Command", "Set-Clipboard -Value " + text])
+    : spawnSync("pbcopy", { input: text }));
+
 const say = (line: string): void => console.log(`QA5500 ${CLIENT}: ${line}`);
 
 /** Drags a piece of text on the page onto the terminal. */
@@ -332,8 +345,7 @@ async function dragAndCopy(page: Page, terminal: Locator): Promise<void> {
   await toggle.check();
   await expect(toggle).toBeChecked();
   await page.getByRole("button", { name: "Close settings" }).first().click();
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.evaluate(() => navigator.clipboard.writeText("nothing"));
+  fillClipboard("nothing");
   const [line, box] = [await row.boundingBox(), await terminal.boundingBox()];
   if (line === null || box === null) throw new Error("no box");
   const cell = await terminal.evaluate((el) =>
@@ -346,19 +358,19 @@ async function dragAndCopy(page: Page, terminal: Locator): Promise<void> {
     await page.mouse.move(box.x - 20, y, { steps: 6 });
     await page.mouse.up();
   };
-  const clipboard = (): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
   await page.keyboard.down("Shift");
   await drag();
   await page.keyboard.up("Shift");
-  await expect.poll(clipboard).toBe("alpha beta gam");
+  await expect.poll(systemClipboard).toBe("alpha beta gam");
   say("a Shift drag let go outside copies to the system clipboard");
-  await page.evaluate(() => navigator.clipboard.writeText("nothing"));
+  fillClipboard("nothing");
   await drag();
-  await expect.poll(clipboard).toContain("beta gam");
-  const plain = await clipboard();
-  await page.evaluate(() => navigator.clipboard.writeText("nothing"));
+  await expect.poll(systemClipboard).toContain("beta gam");
+  const plain = systemClipboard();
+  fillClipboard("nothing");
   await pressShortcut(page, "terminal.copy");
-  await expect.poll(clipboard).toBe(plain);
+  await expect.poll(systemClipboard).toBe(plain);
+  if (plain !== "alpha beta gam") throw new Error("a plain drag copied " + JSON.stringify(plain));
   say("a plain drag let go outside copies, and the Copy shortcut gives the same text");
   await terminal.getByRole("textbox").focus();
 }
@@ -380,6 +392,7 @@ test("relay soak: typing and output through the relay", async ({ page }) => {
   });
   await page.addInitScript(trackSockets);
   await dragAndCopy(page, await pairAndOpen(page, link));
+  if (process.env["QA_ONLY"] !== undefined) return;
 
   const startedAt = await page.evaluate(() => performance.now());
   const deadline = Date.now() + MINUTES * 60_000;

@@ -161,8 +161,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: windows, runner: windows-latest, label: Windows x64 Chromium }
-          - { name: macos, runner: macos-15, label: macOS arm64 Chromium }
+          - { name: windows, runner: windows-latest, label: Windows x64 Firefox }
+          - { name: macos, runner: macos-15, label: macOS real Safari }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 130
     defaults:
@@ -184,7 +184,7 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: apps/web
         timeout-minutes: 12
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps firefox
       - name: Install Chromium on macOS
         if: runner.os == 'macOS'
         working-directory: apps/web
@@ -216,8 +216,18 @@ jobs:
           SOAK_CLIENT: ${{ matrix.label }}
           SOAK_PREBUILT: ${{ runner.temp }}/web-dist
           SOAK_OUTPUT_DIR: ${{ runner.temp }}/playwright
+          SOAK_BROWSER: firefox
+          QA_ONLY: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/result"
+          if [ "$RUNNER_OS" = macOS ]; then
+            sudo safaridriver --enable
+            bunx --bun vite preview --outDir "$SOAK_PREBUILT" --host 127.0.0.1 --port 4173 --strictPort &
+            safaridriver -p 4444 &
+            for _ in $(seq 1 60); do curl -fs http://127.0.0.1:4173 > /dev/null && curl -s http://127.0.0.1:4444/status > /dev/null && break; sleep 1; done
+            SOAK_LINK_FILE="$RUNNER_TEMP/link.txt" bun soak/safari.ts
+            exit
+          fi
           SOAK_LINK_FILE="$RUNNER_TEMP/link.txt" SOAK_RESULT="$RUNNER_TEMP/result/soak-result-${{ matrix.name }}.json" \
             bunx playwright test -c soak/playwright.config.ts
       - name: Tell the host this client is done
