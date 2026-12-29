@@ -114,6 +114,26 @@ async function drop(text: string): Promise<void> {
   );
 }
 
+/** Notes in the page whether it is shown, how long its timers stood still, and what its connection did. */
+const watchPage = (): Promise<void> =>
+  run<void>(`const w = (window.qa = { gap: 0, hidden: 0, notes: [] }); let last = Date.now();
+    setInterval(() => { const now = Date.now(); if (now - last > w.gap) w.gap = now - last; if (now - last > 3000) w.notes.push("timers stood still for " + (now - last) + " ms"); last = now; if (document.visibilityState !== "visible") w.hidden += 1; }, 200);
+    new MutationObserver(() => { const t = document.body.innerText; for (const s of ["Not sent", "Reconnecting", "away for more than", "Connection lost"]) if (t.includes(s) && w.notes.at(-1) !== s) w.notes.push(s); }).observe(document.body, { childList: true, subtree: true, characterData: true });`);
+async function tellPage(when: string): Promise<void> {
+  const state = await run<string>(
+    'const w = window.qa; return document.visibilityState + ", focus " + document.hasFocus() + ", longest pause of a timer " + w.gap + " ms, hidden ticks " + w.hidden + ", " + (w.notes.slice(0, 8).join(" | ") || "nothing noted") + ", in focus: " + (document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName)',
+  );
+  say(`${when}: ${state}`);
+}
+async function tryLine(line: string, answer: string): Promise<boolean> {
+  await focus();
+  await type(line + ENTER);
+  return shows(answer, 15_000).then(
+    () => true,
+    () => false,
+  );
+}
+
 const step = async (name: string, work: () => Promise<void>): Promise<boolean> => {
   try {
     await work();
@@ -144,9 +164,21 @@ try {
   await click(await named("button", "New tab"));
   await click(await named('[role="menuitem"]', "Terminal*"));
   await until("a terminal", () => run('return document.querySelector("[data-terminal] textarea") !== null'), 120_000);
-  await focus();
-  await type("echo ready-$((1+1))" + ENTER);
-  await shows("ready-2", 120_000);
+  await watchPage();
+  await pause(4_000);
+  await tellPage("before typing");
+  for (let round = 1; ; round += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- one try after the other
+    const ready = await tryLine("echo ready-$((1+1))", "ready-2");
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await tellPage(`try ${round}: ${ready ? "answered" : "no answer"}`);
+    if (ready) break;
+    if (round === 4) throw new Error("the terminal never answered");
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await type("\uE038");
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await pause(1_500);
+  }
   say("paired, and the terminal answers");
 
   good =
