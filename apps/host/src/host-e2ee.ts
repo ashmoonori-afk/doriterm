@@ -83,7 +83,6 @@ export function e2eeDeps(
     },
     program: options.meshProgram,
     hooks: options.meshHooks,
-    shapeGzip: options.shapeGzip !== false,
     events,
     log: options.log,
   });
@@ -112,7 +111,6 @@ export function e2eeDeps(
       hostSuite: () => suiteKeys.available(),
     },
     rekeyInterval: options.rekeyInterval,
-    shapeGzip: options.shapeGzip !== false,
     events,
     log: options.log,
   };
