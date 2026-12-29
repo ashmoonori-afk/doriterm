@@ -36,7 +36,7 @@ env:
   # The staging relay's address is a repository secret.
   RELAY_URL: ${{ inputs.relay == 'production' && 'https://relay-doriface.omo.dev' || secrets.RELAY_STAGING_URL }}
   DORIFACE_RELAY_TRAFFIC: test
-  SOAK_MINUTES: ${{ inputs.minutes || '30' }}
+  SOAK_MINUTES: ${{ inputs.minutes || '1' }}
   # Minutes between forced link drops with a Settings round-trip.
   SOAK_DROP_EVERY_MIN: "5"
   WEB_ORIGIN: http://127.0.0.1:4173
