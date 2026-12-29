@@ -4,7 +4,7 @@ import { type HcSocket, routeHcSocket } from "./hc-socket.ts";
 import { openPhoneTerminal, PHONE } from "./phone-key-bar.ts";
 import { fromEnd, leaveEndAsReader, scrolledRowsDrawn } from "./reader-scroll.ts";
 import { swipe } from "./touch-swipe.ts";
-import { HOLD_MS } from "../src/terminal/held-input.ts";
+import { holdKey, restoreLine } from "./held-key.ts";
 
 // #5286: after a key that was not sent nothing the person types is sent, and they look for the start of their line: the
 // history scrolls whatever program runs, and a key that is not sent leaves them where they read.
@@ -14,22 +14,16 @@ test.setTimeout(90_000);
 const TRACKS_MOUSE = "printf '\\033[?1000h\\033[?1006h'; ";
 
 /** 300 lines, the last by a program that shows every byte it is sent; then a key that is not sent, and the line back. */
-async function held(page: Page, socket: HcSocket, terminal: Locator, before = "", phone = false): Promise<void> {
+async function held(page: Page, socket: HcSocket, terminal: Locator, before = ""): Promise<void> {
   await page.keyboard.type(`${before}seq -f 'line-%g' 1 300; echo rea''dy; cat -v`);
   await page.keyboard.press("Enter");
   await expect(terminal).toContainText("ready", { timeout: 20_000 });
-  const opened = socket.opened();
-  await socket.drop(true);
-  await expect(page.getByRole("status").filter({ hasText: "Reconnecting" })).toBeVisible({ timeout: 20_000 });
-  await page.keyboard.type("x");
-  if (phone) await page.clock.runFor(HOLD_MS);
-  await expect(page.locator("[data-held-input]")).toBeVisible({ timeout: 20_000 });
-  socket.restore();
-  await expect.poll(socket.opened, { timeout: 20_000 }).toBeGreaterThan(opened);
-  await expect(page.getByRole("status").filter({ hasText: "Reconnecting" })).toHaveCount(0, { timeout: 20_000 });
+  await holdKey(page, socket);
+  await restoreLine(page, socket);
 }
 
 test("the wheel scrolls the history of a program that tracks the mouse", async ({ page }) => {
+  await page.clock.install();
   const socket = await routeHcSocket(page);
   await page.goto("/");
   const terminal = await openNewTerminal(page);
@@ -42,6 +36,7 @@ test("the wheel scrolls the history of a program that tracks the mouse", async (
 });
 
 test("on the alternate screen the wheel moves nothing and reaches no program", async ({ page }) => {
+  await page.clock.install();
   const socket = await routeHcSocket(page);
   await page.goto("/");
   const terminal = await openNewTerminal(page);
@@ -91,6 +86,7 @@ test("a syllable typed while nothing is held takes the reader to the end, as any
 });
 
 test("a key, a paste or a syllable that is not sent leaves the reader where they are", async ({ page }) => {
+  await page.clock.install();
   const socket = await routeHcSocket(page);
   await page.goto("/");
   const terminal = await openNewTerminal(page);
@@ -121,7 +117,7 @@ test.describe("on a phone", () => {
     await page.clock.install();
     const socket = await routeHcSocket(page);
     const terminal = await openPhoneTerminal(page);
-    await held(page, socket, terminal, TRACKS_MOUSE, true);
+    await held(page, socket, terminal, TRACKS_MOUSE);
     // Begun on the notice, which covers much of a phone's terminal: only its buttons are its own.
     const notice = await page.locator("[data-held-input]").boundingBox();
     const from = (notice?.y ?? 0) + 8;

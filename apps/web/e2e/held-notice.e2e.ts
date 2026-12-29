@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, openNewTerminal, test } from "./fixtures.ts";
 import { type HcSocket, routeHcSocket } from "./hc-socket.ts";
+import { holdKey, restoreLine } from "./held-key.ts";
 import { keyArrived } from "./key-arrived.ts";
 import { openPhoneTerminal, PHONE } from "./phone-key-bar.ts";
 import { leaveEndAsReader } from "./reader-scroll.ts";
@@ -14,13 +15,6 @@ const typeOn = (page: Page): Locator => notice(page).getByRole("button", { name:
 const interrupts = (page: Page): Locator => notice(page).getByRole("button", { name: "Send Ctrl+C, then type on" });
 const reconnecting = (page: Page): Locator => page.getByRole("status").filter({ hasText: "Reconnecting" });
 
-async function back(page: Page, socket: HcSocket): Promise<void> {
-  const opened = socket.opened();
-  socket.restore();
-  await expect.poll(socket.opened, { timeout: 20_000 }).toBeGreaterThan(opened);
-  await expect(reconnecting(page)).toHaveCount(0, { timeout: 20_000 });
-}
-
 /** A shell with `begun` at its prompt, the line gone, and "x" typed into the break and not sent. */
 async function heldWith(
   page: Page,
@@ -28,6 +22,7 @@ async function heldWith(
   command = "",
   shows = "ready",
 ): Promise<{ terminal: Locator; socket: HcSocket }> {
+  await page.clock.install();
   const socket = await routeHcSocket(page);
   await page.goto("/");
   const terminal = await openNewTerminal(page);
@@ -38,10 +33,7 @@ async function heldWith(
     await expect(terminal).toContainText(shows, { timeout: 20_000 });
   }
   if (begun !== "") await keyArrived(socket, begun, () => page.keyboard.type(begun));
-  await socket.drop(true);
-  await expect(reconnecting(page)).toBeVisible({ timeout: 20_000 });
-  await page.keyboard.type("x");
-  await expect(notice(page)).toBeVisible({ timeout: 20_000 });
+  await holdKey(page, socket);
   return { terminal, socket };
 }
 
@@ -57,7 +49,7 @@ test("says it while the line is away and after, and sends nothing until Type on,
   // Sent with the next line in one instant, a shell can miss it: it works once the connection is back, in the place it has.
   await expect(interrupts(page)).toBeDisabled();
   const placed = await typeOn(page).boundingBox();
-  await back(page, socket);
+  await restoreLine(page, socket);
   await expect(interrupts(page)).toBeEnabled();
   expect(await typeOn(page).boundingBox(), "no button moves under a finger on its way").toEqual(placed);
   // Escape comes last: with Tab behind it, it is the way out of the terminal.
@@ -84,7 +76,7 @@ test("F8 answers from the keyboard, and the program gets neither its press, its 
     "",
     "printf '\\033[>11u'; stty -icanon -echo min 1 time 0; echo rea''dy; cat -v",
   );
-  await back(page, socket);
+  await restoreLine(page, socket);
   await page.keyboard.down("F8");
   await page.keyboard.down("F8");
   await page.keyboard.up("F8");
@@ -98,7 +90,7 @@ test("F8 answers from the keyboard, and the program gets neither its press, its 
 test("Ctrl+C stops the program while input stays held; after it nothing is half-typed", async ({ page }) => {
   const { terminal, socket } = await heldWith(page, "", "echo rea''dy; sleep 300; echo over-$((40+2))");
   await page.keyboard.press("Control+c");
-  await back(page, socket);
+  await restoreLine(page, socket);
   await expect(terminal, "pressed while the line was away it is not kept").not.toContainText("^C");
   await page.keyboard.press("Control+c");
   await expect(terminal).toContainText("^C", { timeout: 15_000 });
@@ -110,7 +102,7 @@ test("Ctrl+C stops the program while input stays held; after it nothing is half-
 
 test("the start of a line goes away with Send Ctrl+C, then type on", async ({ page }) => {
   const { terminal, socket } = await heldWith(page, "printf %s ");
-  await back(page, socket);
+  await restoreLine(page, socket);
   await interrupts(page).click();
   await expect(notice(page)).toHaveCount(0);
   await page.keyboard.type("echo new-$((40+2))");
@@ -129,7 +121,7 @@ test("a press that began while the second button was grey sends nothing as the l
   await expect(terminal.getByRole("textbox")).toBeFocused();
   await button.hover({ force: true });
   await page.mouse.down();
-  await back(page, socket);
+  await restoreLine(page, socket);
   await expect(button).toBeEnabled();
   await page.mouse.up();
   await expect(notice(page)).toBeVisible();
@@ -146,7 +138,7 @@ test("while a connection still has to prove itself, the second button is grey: C
   page,
 }) => {
   const { socket } = await heldWith(page, "printf %s ");
-  await back(page, socket);
+  await restoreLine(page, socket);
   const button = interrupts(page);
   await expect(button).toBeEnabled();
   const answer = socket.hold("terminal.list");
@@ -162,7 +154,7 @@ test("in bash the next line does not become part of the half line", async ({ pag
   const { terminal, socket } = await heldWith(page, "printf %s ", "PS1='b> ' bash --norc --noprofile -i", "b>");
   // While the line is away it cannot be pressed: sent in one instant with the next line, bash can miss a Ctrl+C.
   await expect(interrupts(page)).toBeDisabled();
-  await back(page, socket);
+  await restoreLine(page, socket);
   await interrupts(page).click();
   await page.keyboard.type("echo new-$((40+2))");
   await page.keyboard.press("Enter");
@@ -173,7 +165,7 @@ test("in bash the next line does not become part of the half line", async ({ pag
 test("copy with Ctrl+C on a selection stays copy and sends nothing", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const { terminal, socket } = await heldWith(page, "", "echo rea''dy; sleep 300");
-  await back(page, socket);
+  await restoreLine(page, socket);
   await terminal
     .getByText("ready")
     .last()
@@ -293,19 +285,17 @@ for (const [surface, width] of [
     test("a press before the host can take it shows that it waits, then that it was not sent; nothing moves, and it goes out once", async ({
       page,
     }) => {
+      await page.clock.install();
       const socket = await routeHcSocket(page);
       if (width === null) await page.goto("/");
       const terminal = width === null ? await openNewTerminal(page) : await openPhoneTerminal(page, width);
       if (width !== null) expect(await page.evaluate(() => window.innerWidth)).toBe(width);
       await terminal.getByRole("textbox").focus();
       await keyArrived(socket, "printf %s ", () => page.keyboard.type("printf %s "));
-      await socket.drop(true);
-      await expect(reconnecting(page)).toBeVisible({ timeout: 20_000 });
-      await page.keyboard.type("x");
-      await expect(notice(page)).toBeVisible({ timeout: 20_000 });
+      await holdKey(page, socket);
       // The host's clock is asked for as the connection returns; until the answer nothing typed goes out.
       const answer = socket.hold("doc.get");
-      await back(page, socket);
+      await restoreLine(page, socket);
       const button = interrupts(page);
       await expect(button).toBeEnabled({ timeout: 20_000 });
       const places = async (): Promise<unknown> => [
@@ -318,6 +308,7 @@ for (const [surface, width] of [
       await expect(interruptSays(page)).toHaveAttribute("data-interrupt", "waiting");
       await expect(button).toHaveAccessibleDescription("Ctrl+C is waiting to be sent.");
       expect(await places()).toEqual(before);
+      await page.clock.fastForward(10_500);
       await expect(interruptSays(page)).toHaveAttribute("data-interrupt", "not sent", { timeout: 15_000 });
       await expect(button).toHaveAccessibleDescription("Ctrl+C was not sent. You can try again.");
       expect(await places()).toEqual(before);
