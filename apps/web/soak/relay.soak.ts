@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { randomInt } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { pressShortcut } from "../e2e/platform-keys.ts";
 
 // The relay soak (#403): pairs this browser with the soak's host by the link in SOAK_LINK_FILE, opens a terminal
 // through the relay, then types and reads output for SOAK_MINUTES, measuring each keystroke's echo and recording every
@@ -276,6 +277,92 @@ async function pairAndOpen(page: Page, link: string): Promise<Locator> {
   return terminal;
 }
 
+const say = (line: string): void => console.log(`QA5500 ${CLIENT}: ${line}`);
+
+/** Drags a piece of text on the page onto the terminal. */
+async function dropText(page: Page, value: string): Promise<void> {
+  await page.evaluate((text) => {
+    document.querySelector("#drag-source")?.remove();
+    const source = document.createElement("div");
+    source.id = "drag-source";
+    source.draggable = true;
+    source.textContent = "drag me";
+    source.style.cssText = "position:fixed;left:0;bottom:0;z-index:9999;padding:8px;background:#fff;color:#000";
+    source.addEventListener("dragstart", (event) => event.dataTransfer?.setData("text/plain", text));
+    document.body.append(source);
+  }, value);
+  await page.dragAndDrop("#drag-source", "[data-terminal]");
+}
+
+/** Text dragged in and text copied by a drag that ends outside, in this browser on this system (#5500). */
+async function dragAndCopy(page: Page, terminal: Locator): Promise<void> {
+  await terminal.getByRole("textbox").focus();
+  await page.keyboard.type("echo ");
+  await dropText(page, "dropped-$((6*7))");
+  await expect(terminal).toContainText("echo dropped-$((6*7))", { timeout: 30_000 });
+  await terminal.getByRole("textbox").focus();
+  await page.keyboard.press("Enter");
+  await expect(terminal).toContainText("dropped-42", { timeout: 30_000 });
+  say("one line dropped: pasted, runs only on Enter");
+  await page.keyboard.type("cat\r");
+  await dropText(page, "one-line\n");
+  await expect(terminal).toContainText("one-line", { timeout: 30_000 });
+  await terminal.getByRole("textbox").focus();
+  await page.keyboard.type("-typed-on\r");
+  await expect(terminal).toContainText(/one-line-typed-on\s*one-line-typed-on/, { timeout: 30_000 });
+  say("a dropped line's own line break does not run it");
+  await dropText(page, "line-one\nline-two");
+  const asks = page.getByRole("dialog").or(page.getByRole("alertdialog")).filter({ hasText: "line-one" });
+  await expect(asks).toBeVisible();
+  await expect(terminal).not.toContainText("line-one");
+  await page.keyboard.press("Escape");
+  await expect(asks).toBeHidden();
+  say("several lines ask first");
+  await terminal.getByRole("textbox").focus();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.type("printf 'alpha %s gamma\\n' beta\r");
+  const row = terminal
+    .locator(".term-row")
+    .filter({ hasText: /^alpha beta gamma\s*$/ })
+    .first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("link", { name: "Settings" }).first().click();
+  await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  const toggle = page.getByRole("switch", { name: "Copy on selection", exact: true });
+  await toggle.check();
+  await expect(toggle).toBeChecked();
+  await page.getByRole("button", { name: "Close settings" }).first().click();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText("nothing"));
+  const [line, box] = [await row.boundingBox(), await terminal.boundingBox()];
+  if (line === null || box === null) throw new Error("no box");
+  const cell = await terminal.evaluate((el) =>
+    parseFloat(getComputedStyle(el.closest(".wterm") ?? el).getPropertyValue("--term-cell-width")),
+  );
+  const y = line.y + line.height / 2;
+  const drag = async (): Promise<void> => {
+    await page.mouse.move(line.x + cell * 14.5, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 20, y, { steps: 6 });
+    await page.mouse.up();
+  };
+  const clipboard = (): Promise<string> => page.evaluate(() => navigator.clipboard.readText());
+  await page.keyboard.down("Shift");
+  await drag();
+  await page.keyboard.up("Shift");
+  await expect.poll(clipboard).toBe("alpha beta gam");
+  say("a Shift drag let go outside copies to the system clipboard");
+  await page.evaluate(() => navigator.clipboard.writeText("nothing"));
+  await drag();
+  await expect.poll(clipboard).toContain("beta gam");
+  const plain = await clipboard();
+  await page.evaluate(() => navigator.clipboard.writeText("nothing"));
+  await pressShortcut(page, "terminal.copy");
+  await expect.poll(clipboard).toBe(plain);
+  say("a plain drag let go outside copies, and the Copy shortcut gives the same text");
+  await terminal.getByRole("textbox").focus();
+}
+
 test("relay soak: typing and output through the relay", async ({ page }) => {
   const link = readFileSync(LINK_FILE ?? "", "utf8").trim();
   const pageErrors: string[] = [];
@@ -292,7 +379,7 @@ test("relay soak: typing and output through the relay", async ({ page }) => {
     console.log(`SOCKET ${new Date(at).toISOString()} ${type} ${kind}${end}`);
   });
   await page.addInitScript(trackSockets);
-  await pairAndOpen(page, link);
+  await dragAndCopy(page, await pairAndOpen(page, link));
 
   const startedAt = await page.evaluate(() => performance.now());
   const deadline = Date.now() + MINUTES * 60_000;
