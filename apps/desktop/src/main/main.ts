@@ -487,6 +487,10 @@ function ready(): void {
             liveWindow()?.webContents.send(Channel.updateReady);
             autoInstall.ready(version);
           },
+          onWithdrawn: ({ version }) => {
+            liveWindow()?.webContents.send(Channel.updateReady);
+            autoInstall.withdrawn(version);
+          },
           onStatus: (status) => liveWindow()?.webContents.send(Channel.updateStatus, status),
           onRefused: ({ version, message }) => {
             // An install that was refused is not tried by itself again; the person can still ask for it. The notice below
