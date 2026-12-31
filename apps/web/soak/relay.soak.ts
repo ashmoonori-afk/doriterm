@@ -25,6 +25,14 @@ const UNKNOWN_DEVICE = 4401;
 const REFUSED_ASK_MS = 5_000;
 /** A person's pause between words: the soak is about a session over time, not throughput. */
 const PACE_MS = 500;
+/**
+ * How much one output beside the typing carries, once a minute, or 0 for none. Random bytes as text: the line packs what
+ * repeats, and a sender only waits once more than its window of 512 KB is on the way (#2398).
+ */
+const LOAD_BYTES = Number(process.env["SOAK_LOAD_BYTES"] ?? 0);
+const LOAD_EVERY_S = 60;
+/** Output that pauses this long is over. */
+const LOAD_PAUSE_MS = 1_500;
 
 interface SocketEvent {
   readonly kind: string;
@@ -205,6 +213,7 @@ async function settle(page: Page, timeout: number) {
     const probe = Reflect.get(window, "__soakProbe") as Probe;
     return {
       ms: echoed ? (probe.doneAt ?? 0) - (probe.lastKey ?? 0) : undefined,
+      typedAt: probe.lastKey ?? 0,
       at: performance.now(),
       visible: document.visibilityState === "visible" ? 1 : 0,
       frames: Reflect.get(window, "__soakFrames") as number,
@@ -228,6 +237,57 @@ const summary = (values: readonly number[]) => {
     max: round(sorted.at(-1) ?? null),
   };
 };
+
+interface Span {
+  readonly from: number;
+  to: number;
+}
+
+/**
+ * Starts the output in the terminal that is open and types beside it, in a second pane, so both share one connection.
+ * The page keeps when the first terminal was drawing (__soakLoads).
+ */
+async function startLoad(page: Page): Promise<void> {
+  const loaded = page.locator("[data-terminal]").last();
+  const address = await loaded.getAttribute("data-terminal");
+  await page.getByRole("button", { name: "Split right" }).first().click();
+  await expect(page.locator("[data-terminal]")).toHaveCount(2, { timeout: 60_000 });
+  const typed = page.locator("[data-terminal]").last();
+  expect(await typed.getAttribute("data-terminal"), "the new pane is the one typed into").not.toBe(address);
+  await page.evaluate(
+    ([wanted, pause]) => {
+      const spans: Span[] = [];
+      Reflect.set(window, "__soakLoads", spans);
+      // On the page, not the pane: Settings replaces the panes, and the output goes on in the new one.
+      new MutationObserver((changes) => {
+        if (
+          !changes.some(
+            ({ target }) => target.parentElement?.closest("[data-terminal]")?.getAttribute("data-terminal") === wanted,
+          )
+        )
+          return;
+        const at = performance.now();
+        const last = spans.at(-1);
+        if (last !== undefined && at - last.to < pause) last.to = at;
+        else spans.push({ from: at, to: at });
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    },
+    [address, LOAD_PAUSE_MS] as const,
+  );
+  await loaded.page().locator(`[data-terminal="${address}"]`).getByRole("textbox").focus();
+  // base64 makes 4 characters of 3 bytes, and each line ends in two more.
+  const raw = Math.floor((LOAD_BYTES * 3 * 76) / (4 * 78));
+  await page.keyboard.type(
+    `while :; do head -c ${raw} /dev/urandom | base64 | fold -w 76; sleep ${LOAD_EVERY_S}; done`,
+  );
+  await page.keyboard.press("Enter");
+  await typed.getByRole("textbox").focus();
+  await arm(page, "soak-beside-2");
+  await page.keyboard.type("echo soak-beside-$((1+1))");
+  await page.keyboard.press("Enter");
+  const { ms: ready } = await settle(page, 120_000);
+  expect(ready, "the shell in the second pane answers").not.toBeUndefined();
+}
 
 interface Stalls {
   readonly count: number;
@@ -293,10 +353,13 @@ test("relay soak: typing and output through the relay", async ({ page }) => {
   });
   await page.addInitScript(trackSockets);
   await pairAndOpen(page, link);
+  if (LOAD_BYTES > 0) await startLoad(page);
 
   const startedAt = await page.evaluate(() => performance.now());
   const deadline = Date.now() + MINUTES * 60_000;
   const echoes: number[] = [];
+  /** Every sample's last key and its echo (undefined when lost), to hold against the output beside it. */
+  const typedEchoes: { readonly typedAt: number; readonly ms: number | undefined }[] = [];
   /** Per sample: seconds into the soak, echo ms (null when lost), page visible (1/0), animation frames since the last sample. */
   const timeline: [number, number | null, number, number][] = [];
   let framesBefore = 0;
@@ -346,6 +409,7 @@ test("relay soak: typing and output through the relay", async ({ page }) => {
     await page.keyboard.type(token);
     const now = await settle(page, ECHO_TIMEOUT_MS);
     const { ms } = now;
+    typedEchoes.push({ typedAt: now.typedAt, ms });
     const at = Math.round((now.at - startedAt) / 1000);
     timeline.push([at, ms === undefined ? null : Math.round(ms * 10) / 10, now.visible, now.frames - framesBefore]);
     framesBefore = now.frames;
@@ -390,12 +454,33 @@ test("relay soak: typing and output through the relay", async ({ page }) => {
       atS: Math.round((at - startedAt) / 1000),
     }));
   const opens = during.filter((event) => event.type === "open");
+  const loads = await page.evaluate(() => (Reflect.get(window, "__soakLoads") as Span[] | undefined) ?? []);
+  const outputs = loads.filter(({ from, to }) => from >= startedAt && to - from > 100);
+  const echoesWhere = (beside: boolean) => {
+    const some = typedEchoes.filter(
+      ({ typedAt }) => outputs.some(({ from, to }) => typedAt >= from && typedAt <= to) === beside,
+    );
+    return {
+      ...summary(some.flatMap(({ ms }) => (ms === undefined ? [] : [ms]))),
+      lost: some.filter(({ ms }) => ms === undefined).length,
+    };
+  };
   const result = {
     client: CLIENT,
     platform: process.platform,
     userAgent: await page.evaluate(() => navigator.userAgent),
     minutes: MINUTES,
     echo: { ...summary(echoes), lost },
+    ...(LOAD_BYTES > 0
+      ? {
+          load: {
+            bytes: LOAD_BYTES,
+            outputs: summary(outputs.map(({ from, to }) => to - from)),
+            echoDuring: echoesWhere(true),
+            echoBetween: echoesWhere(false),
+          },
+        }
+      : {}),
     stalls: { pageToHost: await sumStalls(page) },
     eraseFailures,
     drops,

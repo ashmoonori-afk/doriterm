@@ -216,6 +216,8 @@ jobs:
           SOAK_CLIENT: ${{ matrix.label }}
           SOAK_PREBUILT: ${{ runner.temp }}/web-dist
           SOAK_OUTPUT_DIR: ${{ runner.temp }}/playwright
+          # Beside the typing, once a minute: 1 MB, so that a sender meets its 512 KB window (#2398).
+          SOAK_LOAD_BYTES: "1000000"
         run: |
           mkdir -p "$RUNNER_TEMP/result"
           SOAK_LINK_FILE="$RUNNER_TEMP/link.txt" SOAK_RESULT="$RUNNER_TEMP/result/soak-result-${{ matrix.name }}.json" \

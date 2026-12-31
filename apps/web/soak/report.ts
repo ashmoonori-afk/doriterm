@@ -31,6 +31,13 @@ interface Result {
   readonly stalls?: {
     readonly pageToHost?: Stalls;
   };
+  /** Only in a run with output beside the typing (SOAK_LOAD_BYTES). */
+  readonly load?: {
+    readonly bytes: number;
+    readonly outputs: Omit<Stats, "lost">;
+    readonly echoDuring: Stats;
+    readonly echoBetween: Stats;
+  };
   readonly eraseFailures: number;
   readonly drops?: readonly {
     readonly listEmpty: boolean;
@@ -90,6 +97,10 @@ const closes = (result: Result): string =>
   result.sockets.closes.length === 0
     ? "none"
     : result.sockets.closes.map(({ kind, code, atS }) => `${code ?? "?"} on ${kind} at ${atS} s`).join("; ");
+const loadRow = ({ result: { load } }: Entry, cell: (load: NonNullable<Result["load"]>) => string): string =>
+  load === undefined ? "-" : cell(load);
+const echoRow = (echo: Stats): string =>
+  `${ms(echo.p50)} / ${ms(echo.p95)} / ${ms(echo.p99)} / ${ms(echo.max)} (${echo.count}, ${echo.lost} lost)`;
 const rows: [string, (entry: Entry) => string][] = [
   ["Minutes", ({ result: r }) => String(r.minutes)],
   ["Keystrokes measured", ({ result: r }) => String(r.echo.count)],
@@ -98,6 +109,10 @@ const rows: [string, (entry: Entry) => string][] = [
   ["Echo p99", ({ result: r }) => ms(r.echo.p99)],
   ["Echo max", ({ result: r }) => ms(r.echo.max)],
   ["Echoes lost (> 10 s)", ({ result: r }) => String(r.echo.lost)],
+  ["Outputs beside the typing (bytes each)", (e) => loadRow(e, (l) => `${l.outputs.count} (${l.bytes})`)],
+  ["Output drawn in, p50 / max", (e) => loadRow(e, (l) => `${ms(l.outputs.p50)} / ${ms(l.outputs.max)}`)],
+  ["Echo during an output, p50 / p95 / p99 / max", (e) => loadRow(e, (l) => echoRow(l.echoDuring))],
+  ["Echo between outputs, p50 / p95 / p99 / max", (e) => loadRow(e, (l) => echoRow(l.echoBetween))],
   ["Backspace erases that failed", ({ result: r }) => String(r.eraseFailures)],
   ["Output bursts (lines each)", ({ result: r }) => `${r.bursts.count} (${r.bursts.lines})`],
   ["Burst p50 / p95", ({ result: r }) => `${ms(r.bursts.p50)} / ${ms(r.bursts.p95)}`],
