@@ -1,0 +1,58 @@
+name: QA 5837 with the host that puts letters together
+
+# Temporary, never merged (#5837): a line typed in one burst while the page asks its connection, in the packed app of this
+# commit and of the commit before it, in Git Bash. Does every letter arrive in its place?
+on:
+  push:
+    branches: [qa/5837-join]
+permissions:
+  contents: read
+jobs:
+  type:
+    name: ${{ matrix.arm }}, ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [after]
+        part: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+          no-cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: The code before the change
+        if: matrix.arm == 'before'
+        run: git checkout ee5e9ddf8aaae0f383954e72406f91635677b864 -- apps/web/src
+      - run: bun install --frozen-lockfile
+      - name: herdr-core 0.1.22
+        run: |
+          curl -fsSL https://get.doriterm.com/core/0.1.22/herdr-core-windows-x86_64.zip -o "$RUNNER_TEMP/hc.zip"
+          echo "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9  $RUNNER_TEMP/hc.zip" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/hc"; "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$RUNNER_TEMP/hc.zip")" -C "$(cygpath -w "$RUNNER_TEMP/hc")"
+          echo "HC_BIN=$(cygpath -w "$RUNNER_TEMP/hc/herdr-core.exe")" >> "$GITHUB_ENV"
+      - name: The app
+        env:
+          OS: win
+          ARCH: x64
+        run: bash apps/desktop/scripts/perf/build-apps.sh
+      - name: Type
+        working-directory: apps/desktop
+        env:
+          ARM: ${{ matrix.arm }}
+          ROUNDS: 1600
+          MODE: paused
+          MINUTES: 40
+          TERMINAL_SHELL: '["C:\\Program Files\\Git\\bin\\bash.exe","--login","-i"]'
+        run: APP="$APP_A" bun scripts/input-check/waiting.ts
