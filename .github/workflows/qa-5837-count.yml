@@ -1,10 +1,10 @@
-name: QA 5837 with the host that puts letters together
+name: QA 5837 writes per line
 
 # Temporary, never merged (#5837): a line typed in one burst while the page asks its connection, in the packed app of this
 # commit and of the commit before it, in Git Bash. Does every letter arrive in its place?
 on:
   push:
-    branches: [qa/5837-join]
+    branches: [qa/5837-count]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         arm: [after]
-        part: [1, 2, 3, 4]
+        part: [1, 2]
     defaults:
       run:
         shell: bash
@@ -51,7 +51,7 @@ jobs:
         working-directory: apps/desktop
         env:
           ARM: ${{ matrix.arm }}
-          ROUNDS: 1600
+          ROUNDS: 300
           MODE: paused
           MINUTES: 40
           TERMINAL_SHELL: '["C:\\Program Files\\Git\\bin\\bash.exe","--login","-i"]'

@@ -1,6 +1,7 @@
 /* oxlint-disable no-await-in-loop -- one line after another */
 /** Lines typed in one burst while the page asks whether its connection still answers, in the packed app: do they arrive whole (#5837)? */
 import { DEFAULT_RELAY_URL } from "@doriface/crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { terminalOf } from "./cases.ts";
 import { text } from "./judge.ts";
@@ -14,6 +15,10 @@ const ROUNDS = Number(env("ROUNDS", "800"));
 const MODE = env("MODE", "asked");
 const END = Date.now() + Number(env("MINUTES", "40")) * 60_000;
 let done = 0;
+/** What the host wrote to the core, one line a write: L<letters in it>, o for other input, x for any other frame. */
+const written = (): string[] => text(join(tmpdir(), "qa-5837-writes")).split("\n").filter(Boolean);
+const shapes: Record<string, number> = {};
+const seenShapes: string[] = [];
 const opened = await open(
   "app-own-host",
   new Budget(new URL(DEFAULT_RELAY_URL).hostname, 100_000),
@@ -40,6 +45,7 @@ for (let n = 0; n < ROUNDS && Date.now() < END; n += 1) {
   done += 1;
   const file = join(folder, "ran-" + n).replaceAll("\\", "/");
   await terminalOf(page).getByRole("textbox").focus({ timeout: 10_000 });
+  const writes = written().length;
   if (MODE === "paused") opened.fault.pause?.();
   const before = await page.evaluate(
     ({ line, asked }) => {
@@ -69,6 +75,10 @@ for (let n = 0; n < ROUNDS && Date.now() < END; n += 1) {
   const many = (await page.evaluate(() => Number(Reflect.get(window, "__sent")))) - before;
   const size = many <= 8 ? "8 or fewer" : "more";
   sends[size] = (sends[size] ?? 0) + 1;
+  const now = written().slice(writes);
+  const letterWrites = now.filter((each) => each.startsWith("L")).length;
+  shapes[letterWrites] = (shapes[letterWrites] ?? 0) + 1;
+  if (seenShapes.length < 12) seenShapes.push(now.join(" "));
   if (text(file).trim() === "N" + n + "W") right += 1;
   else {
     odd.push(
@@ -88,5 +98,7 @@ console.log(
   "WAITING " + JSON.stringify({ arm: env("ARM", ""), mode: MODE, rounds: done, right, other: odd.length, sends }),
 );
 for (const each of odd.slice(0, 12)) console.log("ODD " + each);
+console.log("WRITES of letters per line: " + JSON.stringify(shapes));
+for (const each of seenShapes) console.log("SHAPE " + each);
 console.log("LEFT", await opened.end());
 process.exit(0);

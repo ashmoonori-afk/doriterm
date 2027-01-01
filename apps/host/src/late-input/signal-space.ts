@@ -1,3 +1,6 @@
+import { appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { encodeFrame, FrameKind, HEADER_BYTES } from "@doriface/protocol";
 
 /**
@@ -155,6 +158,10 @@ export class SignalSpace {
       this.#letters = letters && channel !== undefined ? { channel, at: now } : undefined;
       const end = letters ? this.#waiting.findIndex((each) => !each.letters || each.channel !== channel) : 1;
       const going = this.#waiting.splice(0, end === -1 ? this.#waiting.length : end);
+      // QA only (#5837): one line for each write of typed input, with how many pieces went out in it.
+      if (channel !== undefined)
+        appendFileSync(join(tmpdir(), "qa-5837-writes"), `${letters ? "L" : "o"}${going.length}\n`);
+      else appendFileSync(join(tmpdir(), "qa-5837-writes"), "x\n");
       const taken = this.#send(together(going.map(({ bytes }) => bytes)));
       // A letter's sender may have its answer already: the next one hears of it.
       taken.catch((error: unknown) => (this.#failed ??= { error }));
