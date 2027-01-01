@@ -312,6 +312,7 @@ export class DialPolicy {
     this.#settleUntil = this.#clock.now() + delay;
     this.#present.clear();
     this.#members.forgetSince(downSince);
+    this.#members.settling(this.#settleUntil);
     // A start passes -Infinity: it is no outage, so what it already dialed still counts.
     if (Number.isFinite(downSince)) this.#forgetCharges(downSince);
     this.#after(delay, () => {

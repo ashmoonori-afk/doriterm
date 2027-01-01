@@ -293,6 +293,42 @@ describe("settle after this host's own outage (S-6)", () => {
       }
     });
 
+  for (const [ownProbe, misses, before] of [
+    ["long after the settle", 5, 60_000],
+    ["inside the settle", 2, 55_000],
+  ] as const)
+    test(`a probe brought forward just before this host's drop, its own ${ownProbe}, is not due earlier in the settle than that (#5404)`, async () => {
+      const { clock, dials, due } = policy();
+      dials.report("back", 4404);
+      for (let miss = 0; miss < misses; miss++) dials.report("far", 4404);
+      const own = dials.gate("far")?.nextAt ?? 0;
+      await clock.advance(before);
+      dials.presence("back");
+      const returned = clock.now();
+      expect((dials.gate("far")?.nextAt ?? 0) - returned).toBeLessThanOrEqual(DIAL_LIMITS.soonerJitterMs);
+      due.length = 0;
+      dials.uplinkReturned(() => ["far"], returned);
+      await clock.advance(DIAL_LIMITS.settleMaxMs + DIAL_LIMITS.soonerJitterMs);
+      const ended = due.find((entry) => entry.reason === "settle")?.at ?? 0;
+      expect(ended).toBeGreaterThanOrEqual(returned + DIAL_LIMITS.settleMinMs);
+      const at = probes(due);
+      expect(at).toHaveLength(1);
+      if (own < ended) expect(at).toEqual([own]);
+      else {
+        expect(at[0]).toBeGreaterThanOrEqual(ended);
+        expect(at[0]).toBeLessThanOrEqual(ended + DIAL_LIMITS.soonerJitterMs);
+      }
+    });
+
+  test("a probe whose own wait ends inside the settle keeps its time", async () => {
+    const { clock, dials, due } = policy();
+    dials.report("far", 4404);
+    await clock.advance(25_000);
+    dials.uplinkReturned(() => ["far"], clock.now());
+    await clock.advance(DIAL_LIMITS.settleMaxMs);
+    expect(probes(due)).toEqual([30_000]);
+  });
+
   test("a member admitted during the settle is due when it ends, not on a later probe", async () => {
     const { clock, dials, due } = policy();
     const members = ["old"];

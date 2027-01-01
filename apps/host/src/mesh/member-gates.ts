@@ -26,6 +26,8 @@ export interface Gate {
   readonly nextAt: number;
   /** When the last dial that set this gate failed: return from this host's own outage drops gates set during it. */
   readonly lastMissAt: number;
+  /** When its probe was due by its own backoff, if another member's return brought `nextAt` forward (#5404). */
+  readonly ownAt?: number;
 }
 
 /** The probes a gate has missed: a reconnecting member's refusals, or a revoked one's refused handshakes, are not. */
@@ -97,7 +99,7 @@ export class MemberGates {
     for (const [member, gate] of this.#gates) {
       if (gate.cause !== "offline") continue;
       const nextAt = this.#sooner(gate.lastMissAt + this.#limits.probeFirstMs);
-      if (nextAt < gate.nextAt) this.#set(member, { ...gate, nextAt });
+      if (nextAt < gate.nextAt) this.#set(member, { ...gate, nextAt, ownAt: gate.ownAt ?? gate.nextAt });
     }
   }
 
@@ -171,6 +173,15 @@ export class MemberGates {
       }
     }
     for (const [member, at] of this.#firstMiss) if (at >= downSince) this.#firstMiss.delete(member);
+  }
+
+  /** This host settles until `end`: a probe brought forward before that comes after it, or at its own time if that is earlier. */
+  settling(end: number): void {
+    const now = this.#clock.now();
+    for (const [member, gate] of this.#gates) {
+      if (gate.ownAt === undefined || gate.nextAt <= now || gate.nextAt >= end) continue;
+      this.#set(member, { ...gate, nextAt: Math.min(gate.ownAt, this.#sooner(end)) });
+    }
   }
 
   /** Cancels every pending probe timer and prevents future timers from being armed. */
