@@ -271,6 +271,28 @@ describe("settle after this host's own outage (S-6)", () => {
     expect(due.map((entry) => entry.reason)).toEqual(["settle", "presence"]);
   });
 
+  for (const back of ["asked", "presence"] as const)
+    test(`one that is back during the settle (${back}) brings the others' probes forward to its end, not into it (#5404)`, async () => {
+      const { clock, dials, due } = policy();
+      const away = ["a1", "a2", "a3", "a4", "a5"];
+      for (const member of ["back", ...away]) for (let miss = 0; miss < 5; miss++) dials.report(member, 4404);
+      // Their last miss is more than the first probe's wait ago, and their own next one 420 s away.
+      await clock.advance(60_000);
+      const returned = clock.now();
+      dials.uplinkReturned(() => ["back", ...away], returned - 1_000);
+      await clock.advance(1_000);
+      dials[back]("back");
+      await clock.advance(DIAL_LIMITS.settleMaxMs + DIAL_LIMITS.soonerJitterMs);
+      const ended = due.find((entry) => entry.reason === "settle")?.at ?? 0;
+      expect(ended).toBeGreaterThanOrEqual(returned + DIAL_LIMITS.settleMinMs);
+      const probed = due.filter((entry) => entry.reason === "probe");
+      expect(probed.map((entry) => entry.member).toSorted()).toEqual(away);
+      for (const { at } of probed) {
+        expect(at).toBeGreaterThanOrEqual(ended);
+        expect(at).toBeLessThanOrEqual(ended + DIAL_LIMITS.soonerJitterMs);
+      }
+    });
+
   test("a member admitted during the settle is due when it ends, not on a later probe", async () => {
     const { clock, dials, due } = policy();
     const members = ["old"];

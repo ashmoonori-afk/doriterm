@@ -107,7 +107,9 @@ export class DialPolicy {
       options.clock,
       this.#limits,
       (member) => this.#onDue(member, "probe"),
-      () => uniform(this.#random, 0, this.#limits.soonerJitterMs),
+      // Not into the settle: what is dialed then takes the places the lines need when it ends.
+      (from) =>
+        Math.max(this.#clock.now(), this.#settleUntil, from) + uniform(this.#random, 0, this.#limits.soonerJitterMs),
     );
   }
 

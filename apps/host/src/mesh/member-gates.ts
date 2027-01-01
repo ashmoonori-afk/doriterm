@@ -45,8 +45,8 @@ export class MemberGates {
   readonly #clock: Clock;
   readonly #limits: GateLimits;
   readonly #onProbeDue: (member: string) => void;
-  /** Spreads the probes that one member's return brings forward. */
-  readonly #spreadMs: () => number;
+  /** When a probe that one member's return brings forward is due, given the earliest time its last miss allows. */
+  readonly #sooner: (from: number) => number;
   readonly #gates = new Map<string, Gate>();
   readonly #timers = new Map<string, () => void>();
   /** Each member's first miss since it was last reached: the evidence section 8.6's 7-day unreachable flag reads. */
@@ -55,11 +55,16 @@ export class MemberGates {
   readonly #reached = new Set<string>();
   #stopped = false;
 
-  constructor(clock: Clock, limits: GateLimits, onProbeDue: (member: string) => void, spreadMs = () => 0) {
+  constructor(
+    clock: Clock,
+    limits: GateLimits,
+    onProbeDue: (member: string) => void,
+    sooner = (from: number) => Math.max(clock.now(), from),
+  ) {
     this.#clock = clock;
     this.#limits = limits;
     this.#onProbeDue = onProbeDue;
-    this.#spreadMs = spreadMs;
+    this.#sooner = sooner;
   }
 
   get(member: string): Gate | undefined {
@@ -89,10 +94,9 @@ export class MemberGates {
    * come and go cost each one no more dials than a first probe does. Its misses stay: one that is still away waits longer.
    */
   #probeSooner(): void {
-    const now = this.#clock.now();
     for (const [member, gate] of this.#gates) {
       if (gate.cause !== "offline") continue;
-      const nextAt = Math.max(now, gate.lastMissAt + this.#limits.probeFirstMs) + this.#spreadMs();
+      const nextAt = this.#sooner(gate.lastMissAt + this.#limits.probeFirstMs);
       if (nextAt < gate.nextAt) this.#set(member, { ...gate, nextAt });
     }
   }
