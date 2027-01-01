@@ -40,7 +40,7 @@ Prefer typed handles. For a newer core method: `dt.hc`, generated from the runni
 | `dt.machines.list()` | rows `{ name, host, state, version, local, why }`; `state`: `connected`, `connecting`, `needs_login`, `unreachable` |
 | `dt.machines.get(name)` | machine handle; unknown: `not_found` |
 | `dt.machines.fanout(selector, fn, { timeoutSeconds })` | `{ fulfilled: [{ machine, value }], rejected: [{ machine, error }], skipped: [{ machine, reason }] }` |
-| `dt.machines.propose({ on })` | `{ on, verdict, reasons, proposal? }`; reads every connected machine with `box.stats()` |
+| `dt.machines.propose({ on })` | `{ on, verdict, reasons, proposal? }`; reads the target with `box.stats()`, and other connected machines only when it is full |
 | `dt.machines.add({ target \| via, name })`, `dt.machines.rename`, `dt.machines.remove`, `dt.machines.reconnect` | hc machines over plain ssh: no host, no mesh. `remove` drops the registration only |
 
 Fanout:
