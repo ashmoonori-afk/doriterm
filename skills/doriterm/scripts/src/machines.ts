@@ -165,31 +165,29 @@ export const machinesApi = (rpc: Rpc, caller?: string, after: Schedule = realSch
           "machines.propose: on must be a machine name",
           'pass { on: "build" }, or leave it out for this machine',
         );
-      const roster = await listAll();
-      if (!roster.some((machine) => machine.name === name))
-        throw unknownMachine(
-          name,
-          roster.map((machine) => machine.name),
-        );
-      const state = roster.find((machine) => machine.name === name)?.state ?? "unknown";
-      if (state !== "connected")
-        return { on: name, verdict: "unknown", reasons: [`not connected (${state})`] };
-      const all = await fanout("all", (machine) => machine.stats());
-      const skipped = all.skipped.find((each) => each.machine === name);
+      const target = await fanout([name], (machine) => machine.stats());
+      const skipped = target.skipped[0];
       if (skipped !== undefined)
         return { on: name, verdict: "unknown", reasons: [`not connected (${skipped.reason})`] };
-      const rejected = all.rejected.find((each) => each.machine === name);
-      if (rejected !== undefined)
+      const rejected = target.rejected[0];
+      if (rejected !== undefined) {
+        if (rejected.error instanceof DoritermError && rejected.error.code === "machine_unknown")
+          throw rejected.error;
         return { on: name, verdict: "unknown", reasons: [readError(rejected.error)] };
-      const stats = all.fulfilled.find((each) => each.machine === name)?.value;
+      }
+      const stats = target.fulfilled[0]?.value;
       if (stats === undefined)
         return { on: name, verdict: "unknown", reasons: ["stats could not be read"] };
       const here = roomCheck(name, stats);
-      if (!here.full) return { on: name, verdict: "room", reasons: [] };
-      const best = all.fulfilled
-        .filter(({ machine }) => machine !== name)
+      if (!here.full && here.unread.length === 0) return { on: name, verdict: "room", reasons: [] };
+      if (!here.full) return { on: name, verdict: "unknown", reasons: here.unread };
+      const others = await fanout(
+        (machine) => machine.name !== name,
+        (machine) => machine.stats(),
+      );
+      const best = others.fulfilled
         .map(({ machine, value }) => ({ check: roomCheck(machine, value), value }))
-        .filter(({ check }) => !check.full)
+        .filter(({ check }) => !check.full && check.unread.length === 0)
         .sort((a, b) => freeShare(b.value) - freeShare(a.value))[0];
       return {
         on: name,

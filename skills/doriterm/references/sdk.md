@@ -51,7 +51,7 @@ Fanout:
 
 Proposal:
 
-- `on` defaults to `local`. `verdict`: `room` (that machine has room), `full` (it does not), or `unknown` (not connected, or its stats could not be read). `reasons` says why it is full or unknown.
+- `on` defaults to `local`. `verdict`: `room` (that machine has room), `full` (a read value is over its limit), or `unknown` (not connected, or a value that decided it could not be read). `reasons` says why it is full or unknown.
 - Only on `full` does `proposal` name the one connected other machine with room and its numbers: `{ machine, loadPerCore, memoryFreePct, diskFreeGb }`. It picks the most free memory first, first listed on a tie. Room means load below 1 per core, memory at least 20% free and disk at least 50 GB free. A value that could not be read never counts as room.
 - Nothing is opened or changed anywhere. Ask the person whether to work on `proposal.machine`, and open nothing there until their yes.
 

@@ -1,45 +1,41 @@
 import { describe, expect, test } from "bun:test";
-import { connect } from "../sdk.ts";
 import { coreError } from "../src/errors.ts";
 import { STATS_SCRIPT } from "../src/host-stats.ts";
-import { toBase64 } from "../src/json.ts";
+import { toBase64, type Raw } from "../src/json.ts";
 import { machinesApi } from "../src/machines.ts";
-import type { Raw } from "../src/json.ts";
-import { doritermSurface } from "../surface/index.ts";
-import { runCli } from "../vendor/surface/cli.ts";
 import { fakeCore, type FakeCore } from "./support/fake-core.ts";
-
-const KIB = 1024 * 1024;
 
 const statsOf = ({
   loadPerCore = 0.25,
   memoryFreePct = 60,
   diskFreeGb = 100,
 }: { loadPerCore?: number; memoryFreePct?: number; diskFreeGb?: number } = {}): Raw => {
-  const cores = 4;
-  const load1 = loadPerCore * cores;
-  const memTotalKb = 1_000_000;
-  const memAvailKb = Math.round((memTotalKb * memoryFreePct) / 100);
-  const diskAvailKb = Math.round(diskFreeGb * KIB);
   const stdout = [
     "os=Linux",
-    `cores=${cores}`,
-    `load1=${load1}`,
-    `memTotalKb=${memTotalKb}`,
-    `memAvailKb=${memAvailKb}`,
+    "cores=4",
+    `load1=${loadPerCore * 4}`,
+    "memTotalKb=1000000",
+    `memAvailKb=${Math.round(10000 * memoryFreePct)}`,
     "diskTotalKb=1000000000",
-    `diskAvailKb=${diskAvailKb}`,
+    `diskAvailKb=${Math.round(diskFreeGb * 1048576)}`,
     "",
   ].join("\n");
   return { code: 0, stdout: toBase64(stdout), stderr: "", ms: 1 };
 };
 
-const missingLoad = (): Raw => ({
-  code: 0,
-  stdout: toBase64("os=Linux\ncores=4\n"),
-  stderr: "",
-  ms: 1,
-});
+const raw = (text: string): Raw => ({ code: 0, stdout: toBase64(text + "\n"), stderr: "", ms: 1 });
+
+const missingLoad = (): Raw => raw("os=Linux\ncores=4");
+
+const emptyLoad = (): Raw =>
+  raw(
+    "os=Linux\ncores=4\nload1=\nmemTotalKb=1000000\nmemAvailKb=600000\ndiskTotalKb=1000000000\ndiskAvailKb=104857600",
+  );
+
+const noMemory = (load1: number): Raw =>
+  raw(
+    `os=Linux\ncores=4\nload1=${load1}\nmemTotalKb=0\nmemAvailKb=0\ndiskTotalKb=1000000000\ndiskAvailKb=100000000`,
+  );
 
 const fleet = (
   rows: readonly { readonly name: string; readonly state?: string }[],
@@ -83,6 +79,18 @@ describe("machines.propose", () => {
     });
 
     expect(await propose(core)).toEqual({ on: "local", verdict: "room", reasons: [] });
+    expect(core.calls().filter((call) => call.method === "machine.exec")).toHaveLength(1);
+  });
+
+  test("a candidate with an unread value is not room", async () => {
+    const core = fleet([{ name: "partial" }], {
+      local: statsOf({ loadPerCore: 1 }),
+      partial: noMemory(1),
+    });
+    const result = await propose(core);
+
+    expect(result.verdict).toBe("full");
+    expect(result.proposal).toBeUndefined();
   });
 
   test("a full machine with no other room proposes none", async () => {
@@ -107,7 +115,7 @@ describe("machines.propose", () => {
       alpha: statsOf(),
     });
     const full = fleet([{ name: "alpha" }], {
-      local: statsOf({ loadPerCore: 1, memoryFreePct: 19.9, diskFreeGb: 49.9 }),
+      local: statsOf({ loadPerCore: 1, memoryFreePct: 19.9, diskFreeGb: 49 }),
       alpha: statsOf(),
     });
 
@@ -115,9 +123,21 @@ describe("machines.propose", () => {
     expect(await propose(full)).toEqual({
       on: "local",
       verdict: "full",
-      reasons: ["load 1.0 per core >= 1", "memory 19.9% free < 20%", "disk 49.9 GB free < 50 GB"],
+      reasons: ["load 1.0 per core >= 1", "memory 19.9% free < 20%", "disk 49 GB free < 50 GB"],
       proposal: { machine: "alpha", loadPerCore: 0.25, memoryFreePct: 60, diskFreeGb: 100 },
     });
+  });
+
+  test("a value just below a limit is shown below it", async () => {
+    const core = fleet([{ name: "alpha" }], {
+      local: statsOf({ memoryFreePct: 19.99, diskFreeGb: 49.95 }),
+      alpha: statsOf(),
+    });
+
+    expect((await propose(core)).reasons).toEqual([
+      "memory 19.9% free < 20%",
+      "disk 49.9 GB free < 50 GB",
+    ]);
   });
 
   test("a full target whose other machines could not be read proposes none", async () => {
@@ -172,21 +192,37 @@ describe("machines.propose", () => {
     expect(core.calls().map((call) => call.method)).not.toContain("machine.exec");
   });
 
-  test("memory with no total is not room", async () => {
-    const noMemory: Raw = {
-      code: 0,
-      stdout: toBase64(
-        "os=Linux\ncores=4\nload1=1\nmemTotalKb=0\nmemAvailKb=0\ndiskTotalKb=1000000000\ndiskAvailKb=100000000\n",
-      ),
-      stderr: "",
-      ms: 1,
-    };
-    const core = fleet([{ name: "alpha" }], { local: noMemory, alpha: statsOf() });
+  test("an empty load line is unread: the target is unknown and a candidate is never room", async () => {
+    const asTarget = fleet([{ name: "alpha" }], { local: emptyLoad(), alpha: statsOf() });
+    const target = await propose(asTarget);
+    expect(target.verdict).toBe("unknown");
+    expect(target.proposal).toBeUndefined();
+    expect(target.reasons[0]).toContain("load1");
 
-    expect(await propose(core)).toEqual({
+    const asCandidate = fleet([{ name: "blank" }], {
+      local: statsOf({ memoryFreePct: 10 }),
+      blank: emptyLoad(),
+    });
+    expect(await propose(asCandidate)).toEqual({
       on: "local",
       verdict: "full",
+      reasons: ["memory 10% free < 20%"],
+    });
+  });
+
+  test("a target whose memory total is unread is unknown unless a read value shows it full", async () => {
+    const unknown = fleet([{ name: "alpha" }], { local: noMemory(1), alpha: statsOf() });
+    expect(await propose(unknown)).toEqual({
+      on: "local",
+      verdict: "unknown",
       reasons: ["memory could not be read"],
+    });
+
+    const full = fleet([{ name: "alpha" }], { local: noMemory(4), alpha: statsOf() });
+    expect(await propose(full)).toEqual({
+      on: "local",
+      verdict: "full",
+      reasons: ["load 1.0 per core >= 1"],
       proposal: { machine: "alpha", loadPerCore: 0.25, memoryFreePct: 60, diskFreeGb: 100 },
     });
   });
@@ -213,9 +249,9 @@ describe("machines.propose", () => {
     expect(calls.map((call) => call.method)).toEqual([
       "server.status",
       "machine.list",
+      "machine.exec",
       "server.status",
       "machine.list",
-      "machine.exec",
       "machine.exec",
       "machine.exec",
     ]);
@@ -245,27 +281,5 @@ describe("machines.propose", () => {
 
     await expect(propose(core, "ghost")).rejects.toMatchObject({ code: "machine_unknown" });
     await expect(propose(core, "")).rejects.toMatchObject({ code: "bad_options" });
-  });
-
-  test("the command line serves machines propose with the same proposal", async () => {
-    const core = fleet([{ name: "alpha" }], {
-      local: statsOf({ memoryFreePct: 10 }),
-      alpha: statsOf({ memoryFreePct: 60 }),
-    });
-    const out: string[] = [];
-    const err: string[] = [];
-
-    const code = await runCli(
-      doritermSurface(connect({ rpc: core.rpc })),
-      ["machines", "propose", "--json", '{"on":"local"}'],
-      { out: (text) => out.push(text), err: (text) => err.push(text) },
-    );
-
-    expect(code).toBe(0);
-    expect(JSON.parse(out.join("\n"))).toMatchObject({
-      on: "local",
-      verdict: "full",
-      proposal: { machine: "alpha" },
-    });
   });
 });

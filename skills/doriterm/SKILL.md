@@ -18,10 +18,11 @@ const { connect } = await import(`${process.env.HOME}/.agents/skills/doriterm/sc
 await using dt = connect();
 const box = await dt.machines.get("build");
 const stats = await box.stats(); // BEFORE any work on this machine
-if (stats.loadPerCore > 1) {
-  const room = await dt.machines.propose({ on: box.name });
-  if (!room.proposal) throw new Error(`build is loaded and no other machine has room: ${JSON.stringify(stats)}`);
-  // ask the owner whether to work on room.proposal.machine; open nothing there before their yes
+const room = await dt.machines.propose({ on: box.name });
+if (room.verdict !== "room") {
+  // If room.proposal names a machine, ask the owner whether to work there and wait for their yes.
+  // Otherwise wait here. Open nothing on this machine or the proposed one until the answer.
+  throw new Error(`build has no room: ${JSON.stringify({ stats, room })}`);
 }
 const result = await box.exec("bun test", { cwd: "/repo", timeoutSeconds: 120 });
 console.log({ stats, exitCode: result.exitCode, timedOut: result.timedOut, stdout: result.stdout });
